@@ -241,6 +241,9 @@ export function tokenize(len: i32, state: i32, last: i32, lastLength: i32): i32 
     top = top + lastLen;
     lastAtom = atomAt(base + lastOff, lastLen);
   }
+  // An empty string keeps the builder's last start as its offset, so this makes the log a function of the input
+  // alone rather than of the previous parse too.
+  bs = base;
   bBegin();
   onBegin();
   tail return resume(state, base);
