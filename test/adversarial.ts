@@ -2,6 +2,8 @@
 // fragment in `context`) of size proportional to n, so parse time should grow linearly in n. scripts/adversarial.ts
 // times them at two sizes; test/complexity.test.ts bounds them so a reintroduced quadratic fails CI.
 
+import { collidingNames } from './collisions.ts';
+
 export interface AdversarialCase {
 	name: string;
 	build(n: number): string;
@@ -14,6 +16,7 @@ const times = (n: number, f: (i: number) => string): string => {
 	return s;
 };
 const rep = (s: string, n: number): string => s.repeat(n);
+const each = (names: string[], f: (name: string) => string): string => names.map(f).join('');
 const attrs = (n: number, prefix = 'a'): string => times(n, (i) => ` ${prefix}${i}=v`);
 
 export const cases: AdversarialCase[] = [
@@ -114,4 +117,9 @@ export const cases: AdversarialCase[] = [
 	{ name: 'rawtext near end tags', build: (n) => `<textarea>${rep('</textare', n)}</textarea>` },
 	{ name: 'long attribute value', build: (n) => `<div a="${rep('x&amp;', n)}">` },
 	{ name: 'cdata brackets', build: (n) => `<svg><![CDATA[${rep(']]', n)}]]>` },
+	// Names crafted to collide in the unseeded FNV-1a hash (test/collisions.ts).
+	{ name: 'colliding custom tags', build: (n) => each(collidingNames(n), (s) => `<${s}>`) },
+	{ name: 'colliding ark values', build: (n) => each(collidingNames(n), (s) => `<b id=${s}>x`) },
+	{ name: 'colliding attribute names', build: (n) => `<div${each(collidingNames(n), (s) => ` ${s}`)}>` },
+	{ name: 'colliding html merges', build: (n) => each(collidingNames(n), (s) => `<html ${s}>`) },
 ];

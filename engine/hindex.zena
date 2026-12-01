@@ -1,0 +1,159 @@
+// A hash index over a region of records whose first 8 bytes are their 64-bit hash (sip.zena): the names table's and
+// the Noah's Ark classes'. Open addressing finds a record in a few probes. A record whose probe would pass PROBE_MAX
+// slots goes to a crit-bit tree on the full hash instead, at most 64 levels deep, with records of an equal hash chained
+// at its leaf. With a secret seed the tree stays empty; with a leaked one, input crafted to fill a probe sequence costs
+// PROBE_MAX + 64 steps per lookup instead of a scan.
+//
+// Slots never empty except by hxReset, so a probe that meets an empty slot within PROBE_MAX proves the hash absent
+// from the tree too: a record only enters the tree when every slot of its probe was full.
+//
+// The index region: the tree's root node (-1: empty), the slot count, the records' region and record size, then the
+// slots (record + 1, 0: empty), then tree nodes of three words. A leaf is -1, its record, the next leaf with the same
+// hash; an inner node is its crit bit (0 is the hash's top bit), then the child for 0, then the child for 1.
+//
+// A cursor names where a search is: a slot (>= 0) that is empty or holds a record with the hash, a leaf (<= -2, as
+// -2 - node), or -1 when the tree has no record with the hash. hxRec gives its record, or -1 at an empty slot or -1,
+// where hxInsert puts a new record.
+import { getI32, setI32, getI64, clz64, divU } from './mem.zena';
+import { regPush, regBase, regSetLen } from './token.zena';
+
+@external("rt", "rt_fill")
+declare function memFill(dst: i32, byte: i32, len: i32): void;
+
+let PROBE_MAX: i32 = 32;
+let HEAD: i32 = 16;
+
+function slots(ix: i32): i32 {
+  return getI32(regBase(ix) + 4);
+}
+
+function slotAt(ix: i32, i: i32): i32 {
+  return regBase(ix) + HEAD + i * 4;
+}
+
+function nodeAt(ix: i32, k: i32): i32 {
+  return regBase(ix) + HEAD + slots(ix) * 4 + k * 12;
+}
+
+function hashOf(ix: i32, r: i32): i64 {
+  let b = regBase(ix);
+  return getI64(regBase(getI32(b + 8)) + r * getI32(b + 12));
+}
+
+// Empties index ix and gives it n slots (a power of two) for records of `size` bytes in region recs.
+export function hxReset(ix: i32, n: i32, recs: i32, size: i32): void {
+  regSetLen(ix, 0);
+  let b = regPush(ix, HEAD + n * 4);
+  setI32(b, -1);
+  setI32(b + 4, n);
+  setI32(b + 8, recs);
+  setI32(b + 12, size);
+  memFill(b + HEAD, 0, n * 4);
+}
+
+export function hxSlots(ix: i32): i32 {
+  return slots(ix);
+}
+
+function bit(h: i64, b: i32): i32 {
+  return ((h >>> ((63 - b) as i64)) as i32) & 1;
+}
+
+// The leaf a search for h ends at, or -1 for an empty tree.
+function leafFor(ix: i32, h: i64): i32 {
+  var k = getI32(regBase(ix));
+  while (k >= 0) {
+    let n = nodeAt(ix, k);
+    let b = getI32(n);
+    if (b < 0) return k;
+    k = getI32(n + 4 + bit(h, b) * 4);
+  }
+  return -1;
+}
+
+// The first cursor at or after slot i for h, i being d probes in.
+function scan(ix: i32, h: i64, i: i32, d: i32): i32 {
+  let mask = slots(ix) - 1;
+  var s = i;
+  var left = PROBE_MAX - d;
+  while (left > 0) {
+    let v = getI32(slotAt(ix, s));
+    if (v == 0 || hashOf(ix, v - 1) == h) return s;
+    s = (s + 1) & mask;
+    left = left - 1;
+  }
+  let k = leafFor(ix, h);
+  if (k >= 0 && hashOf(ix, getI32(nodeAt(ix, k) + 4)) == h) return -2 - k;
+  return -1;
+}
+
+export function hxFirst(ix: i32, h: i64): i32 {
+  return scan(ix, h, (h as i32) & (slots(ix) - 1), 0);
+}
+
+export function hxNext(ix: i32, h: i64, c: i32): i32 {
+  if (c >= 0) {
+    let mask = slots(ix) - 1;
+    let d = ((c - (h as i32)) & mask) + 1;
+    return scan(ix, h, (c + 1) & mask, d);
+  }
+  let next = getI32(nodeAt(ix, -2 - c) + 8);
+  if (next < 0) return -1;
+  return -2 - next;
+}
+
+export function hxRec(ix: i32, c: i32): i32 {
+  if (c >= 0) return getI32(slotAt(ix, c)) - 1;
+  if (c == -1) return -1;
+  return getI32(nodeAt(ix, -2 - c) + 4);
+}
+
+function newNode(ix: i32, a: i32, b: i32, d: i32): i32 {
+  let k = divU(regPush(ix, 12) - nodeAt(ix, 0), 12);
+  let n = nodeAt(ix, k);
+  setI32(n, a);
+  setI32(n + 4, b);
+  setI32(n + 8, d);
+  return k;
+}
+
+// Enters record r, whose hash is h, at cursor c, where hxRec gave -1.
+export function hxInsert(ix: i32, h: i64, c: i32, r: i32): void {
+  if (c >= 0) {
+    setI32(slotAt(ix, c), r + 1);
+    return;
+  }
+  let leaf = newNode(ix, -1, r, -1);
+  let near = leafFor(ix, h);
+  if (near < 0) {
+    setI32(regBase(ix), leaf);
+    return;
+  }
+  let other = hashOf(ix, getI32(nodeAt(ix, near) + 4));
+  if (other == h) {
+    setI32(nodeAt(ix, leaf) + 8, getI32(nodeAt(ix, near) + 8));
+    setI32(nodeAt(ix, near) + 8, leaf);
+    return;
+  }
+  let crit = clz64(other ^ h) as i32;
+  // The new inner node goes below the deepest inner node that tests a bit above crit (parent, -1: the root).
+  var parent = -1;
+  var k = getI32(regBase(ix));
+  while (k >= 0) {
+    let n = nodeAt(ix, k);
+    let b = getI32(n);
+    if (b < 0 || b > crit) break;
+    parent = k;
+    k = getI32(n + 4 + bit(h, b) * 4);
+  }
+  let side = bit(h, crit);
+  var zero = k;
+  var one = leaf;
+  if (side == 0) {
+    zero = leaf;
+    one = k;
+  }
+  let inner = newNode(ix, crit, zero, one);
+  if (parent < 0) setI32(regBase(ix), inner);
+  else setI32(nodeAt(ix, parent) + 4 + bit(h, getI32(nodeAt(ix, parent))) * 4, inner);
+}

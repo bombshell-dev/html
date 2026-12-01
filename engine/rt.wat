@@ -5,6 +5,8 @@
   ;; memmove: the ranges may overlap.
   (func (export "rt_move") (param $dst i32) (param $src i32) (param $len i32)
     (memory.copy (local.get $dst) (local.get $src) (local.get $len)))
+  (func (export "rt_rotl") (param $x i64) (param $n i64) (result i64)
+    (i64.rotl (local.get $x) (local.get $n)))
   ;; memset: tree construction empties its index tables with 0xff bytes, which read as -1 words.
   (func (export "rt_fill") (param $dst i32) (param $byte i32) (param $len i32)
     (memory.fill (local.get $dst) (local.get $byte) (local.get $len)))

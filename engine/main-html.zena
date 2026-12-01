@@ -7,9 +7,15 @@ import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from '
 import { routeFast } from './sink-tree.zena';
 import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl } from './atoms.zena';
 import { SCRATCH } from './layout.zena';
+import { sipKey } from './sip.zena';
 
 export function inbuf(cap: i32): i32 {
   return inbufImpl(cap);
+}
+
+// Keys the hashes of tables indexed by input bytes. The output never depends on the key.
+export function seed(a: i32, b: i32, c: i32, d: i32): void {
+  sipKey(a, b, c, d);
 }
 
 // Parses len bytes of UTF-8 at inbuf's address: a document when context is 0, otherwise a fragment in the context

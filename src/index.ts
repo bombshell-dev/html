@@ -14,6 +14,7 @@ interface Exports {
 	atom(p: number, n: number): number;
 	atomText(id: number): number;
 	atomLen(id: number): number;
+	seed(a: number, b: number, c: number, d: number): void;
 }
 
 export const Namespace = {
@@ -157,8 +158,13 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const strictDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
 
 function instance(): Exports {
-	engine ??= new WebAssembly.Instance(new WebAssembly.Module(wasmBytes()), {})
-		.exports as unknown as Exports;
+	if (engine === undefined) {
+		engine = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes()), {})
+			.exports as unknown as Exports;
+		// Keys the engine's hash tables so input cannot be crafted to collide in them. The output never depends on it.
+		const key = crypto.getRandomValues(new Int32Array(4));
+		engine.seed(key[0]!, key[1]!, key[2]!, key[3]!);
+	}
 	return engine;
 }
 

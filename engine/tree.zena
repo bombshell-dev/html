@@ -7,7 +7,9 @@
 // with one mask. Node ids are creation order; id 0 is the document, or the fragment in the fragment case, where it
 // also stands in for the root html element on the stack of open elements (insertions into the root go to the
 // fragment).
-import { getU8, getI32, setI32 } from './mem.zena';
+import { getU8, getI32, setI32, getI64, setI64 } from './mem.zena';
+import { sip } from './sip.zena';
+import { hxReset, hxSlots, hxFirst, hxNext, hxRec, hxInsert } from './hindex.zena';
 import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
 import {
   KEY, T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF,
@@ -482,14 +484,14 @@ let F_ARK: i32 = 24;
 let F_ARK_OLDER: i32 = 28;
 let F_ARK_NEWER: i32 = 32;
 let AFE_TAG: i32 = KEY + 2560 * 4;
+// An ark: its hash (first, for engine/hindex.zena), its depth, an element whose attributes stand for the ark's, its
+// entry count, and its oldest and newest entries.
 let ARK_SIZE: i32 = 32;
-let ARK_HASH: i32 = 0;
-let ARK_DEPTH: i32 = 4;
-// An element whose attributes stand for the ark's.
-let ARK_REP: i32 = 8;
-let ARK_COUNT: i32 = 12;
-let ARK_OLDEST: i32 = 16;
-let ARK_NEWEST: i32 = 20;
+let ARK_DEPTH: i32 = 8;
+let ARK_REP: i32 = 12;
+let ARK_COUNT: i32 = 16;
+let ARK_OLDEST: i32 = 20;
+let ARK_NEWEST: i32 = 24;
 
 var afeNewest: i32 = -1;
 var afeFree: i32 = -1;
@@ -518,67 +520,47 @@ function ark(a: i32): i32 {
   return regBase(R_ARK) + a * ARK_SIZE;
 }
 
-function fmix(x: i32): i32 {
-  var h = x ^ (x >>> 16);
-  h = h * -2048144789;
-  h = h ^ (h >>> 13);
-  h = h * -1028477387;
-  return h ^ (h >>> 16);
-}
-
-// A hash of el's atom and attribute set (a sum, as the set has no order) and the marker count.
-function arkHash(el: i32): i32 {
+// A hash of el's atom and attribute set (a sum of each attribute's hash, as the set has no order) and the marker count.
+function arkHash(el: i32): i64 {
   let e = node(el);
   var r = regBase(R_OUT) + getI32(e + N_ATTR);
   var i = getI32(e + N_NATTR);
-  var sum = 0;
+  var sum: i64 = 0;
   while (i > 0) {
     let n = nameHash(inBase + getI32(r + 4), getI32(r + 8));
-    sum = sum + fmix(n * 31 + nameHash(inBase + getI32(r + 12), getI32(r + 16)));
+    sum = sum + sip(inBase + getI32(r + 12), getI32(r + 16), n);
     r = r + 20;
     i = i - 1;
   }
-  return fmix(sum ^ fmix(qOf(el) + markers * -1640531535));
-}
-
-function arkSlot(i: i32): i32 {
-  return regBase(R_AIDX) + i * 4;
+  return sip(inBase, 0, sum ^ (((qOf(el) as i64) << 32) | (markers as i64)));
 }
 
 function arkIndex(slots: i32): void {
-  regSetLen(R_AIDX, 0);
-  regPush(R_AIDX, slots * 4);
-  var i = 0;
-  while (i < slots) {
-    setI32(arkSlot(i), 0);
-    i = i + 1;
-  }
-  let mask = slots - 1;
+  hxReset(R_AIDX, slots, R_ARK, ARK_SIZE);
   var a = 0;
   while (a < arks) {
-    var s = getI32(ark(a) + ARK_HASH) & mask;
-    while (getI32(arkSlot(s)) != 0) s = (s + 1) & mask;
-    setI32(arkSlot(s), a + 1);
+    let h = getI64(ark(a));
+    var c = hxFirst(R_AIDX, h);
+    while (hxRec(R_AIDX, c) >= 0) c = hxNext(R_AIDX, h, c);
+    hxInsert(R_AIDX, h, c, a);
     a = a + 1;
   }
 }
 
 // el's ark after the last marker, created if new.
 function arkFor(el: i32): i32 {
-  if ((arks + 1) * 2 > regLen(R_AIDX) >> 2) {
+  if (regLen(R_AIDX) == 0 || (arks + 1) * 2 > hxSlots(R_AIDX)) {
     var size = 64;
     while (size < (arks + 1) * 4) size = size * 2;
     arkIndex(size);
   }
   let h = arkHash(el);
-  let mask = (regLen(R_AIDX) >> 2) - 1;
-  var i = h & mask;
+  var c = hxFirst(R_AIDX, h);
   var empty = -1;
   while (true) {
-    let v = getI32(arkSlot(i));
-    if (v == 0) break;
-    let a = v - 1;
-    if (getI32(ark(a) + ARK_HASH) == h && getI32(ark(a) + ARK_DEPTH) == markers) {
+    let a = hxRec(R_AIDX, c);
+    if (a < 0) break;
+    if (getI32(ark(a) + ARK_DEPTH) == markers) {
       let rep = getI32(ark(a) + ARK_REP);
       if (getI32(ark(a) + ARK_COUNT) == 0) {
         if (empty < 0) empty = a;
@@ -586,7 +568,7 @@ function arkFor(el: i32): i32 {
         return a;
       }
     }
-    i = (i + 1) & mask;
+    c = hxNext(R_AIDX, h, c);
   }
   if (empty >= 0) {
     setI32(ark(empty) + ARK_REP, el);
@@ -595,13 +577,13 @@ function arkFor(el: i32): i32 {
   let count = arks;
   arks = arks + 1;
   let k = regPush(R_ARK, ARK_SIZE);
-  setI32(k + ARK_HASH, h);
+  setI64(k, h);
   setI32(k + ARK_DEPTH, markers);
   setI32(k + ARK_REP, el);
   setI32(k + ARK_COUNT, 0);
   setI32(k + ARK_OLDEST, -1);
   setI32(k + ARK_NEWEST, -1);
-  setI32(arkSlot(i), count + 1);
+  hxInsert(R_AIDX, h, c, count);
   return count;
 }
 

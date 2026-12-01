@@ -19,3 +19,9 @@ export declare function getI64(ptr: i32): i64;
 
 @intrinsic('i32.div_u')
 export declare function divU(a: i32, b: i32): i32;
+
+@intrinsic('i64.store')
+export declare function setI64(ptr: i32, value: i64): void;
+
+@intrinsic('i64.clz')
+export declare function clz64(x: i64): i64;
