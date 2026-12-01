@@ -178,7 +178,7 @@ export function logOff(p: i32): i32 {
   return p - regBase(R_OUT);
 }
 
-// Records a creating op of words words (first word kind, second the parent, -1 until inserted) for node id.
+// Appends a creating op of `words` words for node id: the op code, then the parent, -1 until insertAt sets it.
 export function createOp(kind: i32, words: i32, id: i32): i32 {
   let p = op(words);
   setI32(p, kind);
@@ -449,7 +449,7 @@ export function documentHasDoctype(): boolean {
   return false;
 }
 
-// A doctype is the only NK_OTHER node with N_Q 0.
+// A doctype is the only NK_OTHER node with qualified atom 0 (createDoctype).
 export function isDoctype(id: i32): boolean {
   return qOf(id) == 0;
 }
@@ -503,8 +503,7 @@ export function createMarkup(kind: i32): i32 {
   return id;
 }
 
-// Creates a doctype node (detached) for the current DOCTYPE token. A doctype is the only NK_OTHER node with qualified
-// atom 0.
+// Creates a doctype node (detached) for the current DOCTYPE token.
 export function createDoctype(): i32 {
   let id = newNode(NK_OTHER, 0, 0);
   let p = createOp(OP_DOCTYPE, 8, id);
