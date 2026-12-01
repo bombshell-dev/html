@@ -149,6 +149,22 @@ export class OpLogError extends Error {
 	}
 }
 
+/**
+ * The engine could not get the memory a parse needs. `input`: the input is too large to hold. `memory`: the input or
+ * the tree it builds needs more memory than the engine can grow to (2 GiB, or less where the host limits it).
+ */
+export class ResourceError extends Error {
+	readonly reason: 'input' | 'memory';
+	constructor(reason: 'input' | 'memory') {
+		super(reason === 'input' ? 'input too large to parse' : 'out of memory while parsing');
+		this.reason = reason;
+	}
+}
+
+// parse()'s statuses (wit/html.wit).
+const Status = { ok: 0, memory: 1, nodes: 2, log: 3, input: 4 } as const;
+const MAX_I32 = 0x7fffffff;
+
 let engine: Exports | undefined;
 const atomNames: string[] = [];
 const ASCII = /^[^\u0080-\uffff]*$/;
@@ -201,12 +217,12 @@ export function parse(html: string, options: ParseOptions = {}): OpLog {
 	// V8's UTF-8 encoder runs near 1 GB/s even on one-byte strings, while Buffer's latin1 write is a memcpy, and
 	// ASCII is the same bytes in both.
 	if (typeof Buffer === 'function' && ASCII.test(html)) {
-		const base = x.inbuf(html.length);
+		const base = reserve(x, html.length);
 		Buffer.from(x.memory.buffer, base, html.length).write(html, 'latin1');
 		return run(html.length, options);
 	}
 	const cap = html.length * 3;
-	const base = x.inbuf(cap);
+	const base = reserve(x, cap);
 	const { written } = encoder.encodeInto(html, new Uint8Array(x.memory.buffer, base, cap));
 	return run(written, options);
 }
@@ -214,9 +230,16 @@ export function parse(html: string, options: ParseOptions = {}): OpLog {
 /** Like parse, for input that is already UTF-8. */
 export function parseBytes(html: Uint8Array, options: ParseOptions = {}): OpLog {
 	const x = instance();
-	const base = x.inbuf(html.length);
+	const base = reserve(x, html.length);
 	new Uint8Array(x.memory.buffer, base, html.length).set(html);
 	return run(html.length, options);
+}
+
+// The input buffer's address for cap bytes. The engine returns 0 when it cannot hold them.
+function reserve(x: Exports, cap: number): number {
+	const base = cap > MAX_I32 ? 0 : x.inbuf(cap);
+	if (base === 0) throw new ResourceError('input');
+	return base;
 }
 
 // Parses the len bytes already written at the input buffer.
@@ -228,7 +251,9 @@ function run(len: number, options: ParseOptions): OpLog {
 	if (options.context !== undefined) [context, flags] = contextArgs(x, options.context);
 	if (options.scripting) flags |= FLAG.scripting;
 	if (options.fastPath === false) flags |= FLAG.full;
-	x.parse(len, context, flags);
+	const status = x.parse(len, context, flags);
+	if (status === Status.memory) throw new ResourceError('memory');
+	if (status !== Status.ok) throw new ResourceError('input');
 	const log = x.log();
 	return {
 		ops: new Int32Array(x.memory.buffer.slice(log, log + x.logLen())),

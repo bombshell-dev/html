@@ -4,6 +4,9 @@ import { inbuf as inbufImpl, regBase, regLen, R_OUT, R_ERR } from './token.zena'
 import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl } from './atoms.zena';
 import { SCRATCH } from './layout.zena';
 
+@external("rt", "rt_guard")
+declare function guard(len: i32, state: i32, lastLen: i32): i32;
+
 export function inbuf(cap: i32): i32 {
   return inbufImpl(cap);
 }
@@ -15,8 +18,14 @@ export function scratch(): i32 {
 
 // Tokenizes len bytes at inbuf's address from state, with the lastLen bytes at scratch as the last start tag (none
 // when lastLen < 0). The token records are at out(), outLen() bytes; errors are (code, offset) pairs at errors().
+// Returns 0, or a nonzero status as engine/main-html.zena's parse does.
 export function tokenize(len: i32, state: i32, lastLen: i32): i32 {
-  return run(len, state, SCRATCH, lastLen);
+  return guard(len, state, lastLen);
+}
+
+export function rt_body(len: i32, state: i32, lastLen: i32): i32 {
+  run(len, state, SCRATCH, lastLen);
+  return 0;
 }
 
 export function out(): i32 {

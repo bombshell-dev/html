@@ -3,7 +3,7 @@
 // String fields are (offset, length) pairs relative to inBase: offsets below the input length point into the
 // input, larger ones into the arena that follows it.
 import { Memory } from 'zena:memory';
-import { getU8, setU8, getI32, setI32 } from './mem.zena';
+import { getU8, setU8, getI32, setI32, divU } from './mem.zena';
 import { SCAN_INPUT_ERR } from './chartable.zena';
 import { REG, DATA_END } from './layout.zena';
 import {
@@ -57,10 +57,30 @@ var inLen: i32 = 0;
 // The next R_IERR record to merge into R_ERR.
 var ieNext: i32 = 0;
 
-function ensureMemory(end: i32): void {
+// Ends the parse with a nonzero status (engine/rt.wat).
+@external("rt", "rt_fail")
+export declare function fail(status: i32): void;
+
+// parse()'s statuses (wit/html.wit).
+export let ST_MEMORY: i32 = 1;
+export let ST_NODES: i32 = 2;
+export let ST_LOG: i32 = 3;
+export let ST_INPUT: i32 = 4;
+
+// Every address stays below 2 GiB, so sizes and addresses never wrap as i32 and signed compares hold. Each size is
+// checked against the room left below MEM_LIMIT before it is added to anything.
+let MEM_LIMIT: i32 = 0x7fff0000;
+
+// Grows memory to hold end bytes. False when end is past MEM_LIMIT or memory.grow fails.
+function reserve(end: i32): boolean {
+  if (end < 0 || end > MEM_LIMIT) return false;
   let have = Memory.default.size() << 16;
-  if (have >= end) return;
-  Memory.default.grow(((end - have) + 65535) >> 16);
+  if (have >= end) return true;
+  return Memory.default.grow(((end - have) + 65535) >> 16) >= 0;
+}
+
+function ensureMemory(end: i32): void {
+  if (!reserve(end)) fail(ST_MEMORY);
 }
 
 export function regBase(r: i32): i32 {
@@ -84,19 +104,27 @@ export function regSetLen(r: i32, n: i32): void {
 export function regPush(r: i32, n: i32): i32 {
   let a = REG + r * 16;
   let len = getI32(a + 8);
-  if (len + n > getI32(a + 4)) grow(r, len + n);
-  setI32(a + 8, len + n);
+  let end = len + n;
+  // end < len: n is negative or the sum wrapped.
+  if (end > getI32(a + 4) || end < len) grow(r, n);
+  setI32(a + 8, end);
   return getI32(a) + len;
 }
 
-function grow(r: i32, need: i32): void {
+function grow(r: i32, n: i32): void {
   let a = REG + r * 16;
+  let len = getI32(a + 8);
+  if (n < 0 || n > MEM_LIMIT - len) fail(ST_MEMORY);
+  let need = (len + n + 15) & -16;
   let cap = getI32(a + 4);
-  var ncap = cap * 2;
-  if (ncap < need) ncap = (need + 15) & -16;
-  let delta = ncap - cap;
   let last = REG + R_OUT * 16;
   let liveEnd = getI32(last) + getI32(last + 4);
+  let room = MEM_LIMIT - 32 - liveEnd;
+  // Double, or take only what is needed when doubling would not fit.
+  var ncap = need;
+  if (cap > need - cap && cap <= room) ncap = cap * 2;
+  let delta = ncap - cap;
+  if (delta > room) fail(ST_MEMORY);
   ensureMemory(liveEnd + delta + 32);
   let from = getI32(a) + cap;
   if (r < R_OUT) memMove(from + delta, from, getI32(last) + getI32(last + 8) - from);
@@ -122,9 +150,19 @@ export function inbuf(cap: i32): i32 {
     setI32(REG + R_PEND * 16 + 4, 256);
     setI32(REG + R_OUT * 16 + 4, 65536);
   }
-  if (cap > inCap) inCap = (cap + 15) & -16;
-  ensureMemory(inBase + inCap + 16);
+  // Outside a parse, so a failure returns 0 instead of ending one. The arena's start, up to 36 bytes past the input,
+  // is reserved here too: layout writes it before it lays out the rest.
+  if (cap < 0 || cap > MEM_LIMIT - 64 - inBase) return 0;
+  var want = inCap;
+  if (cap > inCap) want = (cap + 15) & -16;
+  if (!reserve(inBase + want + 64)) return 0;
+  inCap = want;
   return inBase;
+}
+
+// Whether the host can have written len bytes at inbuf's address.
+export function inputFits(len: i32): boolean {
+  return len >= 0 && len <= inCap;
 }
 
 // Lays out the arena for len bytes of input right after the input, not after the input buffer's capacity, so the
@@ -133,7 +171,9 @@ export function inbuf(cap: i32): i32 {
 // U+FFFD for sinks to point at (fffdOff).
 export function layout(len: i32): i32 {
   inLen = len;
+  // len <= inCap, which inbuf kept MEM_LIMIT - 64 bytes past inBase at most, so this cannot wrap.
   let arena = (inBase + len + 16 + 15) & -16;
+  if (len > divU(MEM_LIMIT - 128 - arena, 3)) fail(ST_MEMORY);
   // Stale bytes between the input and the arena could be invalid UTF-8, and a host decodes the whole text at once.
   var z = inBase + len;
   while (z < arena + 4) {
@@ -148,7 +188,9 @@ export function layout(len: i32): i32 {
   while (r <= R_OUT) {
     setI32(REG + r * 16, at);
     setI32(REG + r * 16 + 8, 0);
-    at = at + getI32(REG + r * 16 + 4);
+    let cap = getI32(REG + r * 16 + 4);
+    if (cap > MEM_LIMIT - 32 - at) fail(ST_MEMORY);
+    at = at + cap;
     r = r + 1;
   }
   ensureMemory(at + 32);

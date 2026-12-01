@@ -24,9 +24,8 @@ export interface RawRun {
 	fast: number;
 }
 
-const wasm = new WebAssembly.Module(
-	readFileSync(new URL('../build/html.wasm', import.meta.url)),
-);
+const bytes = readFileSync(new URL('../build/html.wasm', import.meta.url));
+const wasm = new WebAssembly.Module(bytes);
 const encoder = new TextEncoder();
 
 export function rawEngine(seed?: Int32Array, module: WebAssembly.Module = wasm): RawExports {
@@ -75,3 +74,51 @@ export const sameRun = (a: RawRun, b: RawRun): boolean =>
 	a.nodeCount === b.nodeCount &&
 	Buffer.from(a.ops.buffer).equals(Buffer.from(b.ops.buffer)) &&
 	Buffer.from(a.text).equals(Buffer.from(b.text));
+
+function leb(n: number): number[] {
+	const out: number[] = [];
+	do {
+		let b = n & 0x7f;
+		n >>>= 7;
+		if (n) b |= 0x80;
+		out.push(b);
+	} while (n);
+	return out;
+}
+
+function readLeb(b: Uint8Array, at: number): [number, number] {
+	let n = 0;
+	let shift = 0;
+	for (;;) {
+		const x = b[at++]!;
+		n |= (x & 0x7f) << shift;
+		shift += 7;
+		if (!(x & 0x80)) return [n >>> 0, at];
+	}
+}
+
+/** A module's bytes with its memory capped at `extra` pages past its initial size, so memory.grow fails. */
+export function capMemory(bytes: Uint8Array, extra: number): Uint8Array {
+	let at = 8;
+	while (at < bytes.length) {
+		const id = bytes[at]!;
+		const [size, body] = readLeb(bytes, at + 1);
+		if (id === 5) {
+			const [, limits] = readLeb(bytes, body);
+			const [initial] = readLeb(bytes, limits + 1);
+			const section = [1, 1, ...leb(initial), ...leb(initial + extra)];
+			return new Uint8Array([
+				...bytes.subarray(0, at),
+				5,
+				...leb(section.length),
+				...section,
+				...bytes.subarray(body + size),
+			]);
+		}
+		at = body + size;
+	}
+	throw new Error('the module has no memory section');
+}
+
+export const cappedModule = (extra: number): WebAssembly.Module =>
+	new WebAssembly.Module(capMemory(bytes, extra));
