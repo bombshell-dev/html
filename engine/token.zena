@@ -50,6 +50,8 @@ export let R_OUT: i32 = 12;
 
 export var inBase: i32 = 0;
 var inCap: i32 = 0;
+// The length of the input the arena follows.
+var inLen: i32 = 0;
 // The next R_IERR record to merge into R_ERR.
 var ieNext: i32 = 0;
 
@@ -123,11 +125,12 @@ export function inbuf(cap: i32): i32 {
   return inBase;
 }
 
-// Lays out the arena for len bytes of input after the input buffer, then the regions, and empties them. Returns the
-// arena's address. No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The
+// Lays out the arena for len bytes of input right after the input, not after the input buffer's capacity, so the
+// text a host copies has no stale slack. Then lays out the regions and empties them. Returns the arena's address. No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The
 // arena starts with U+FFFD for sinks to point at (fffdOff).
 export function layout(len: i32): i32 {
-  let arena = (inBase + inCap + 16 + 15) & -16;
+  inLen = len;
+  let arena = (inBase + len + 16 + 15) & -16;
   setU8(arena, 0xef);
   setU8(arena + 1, 0xbf);
   setU8(arena + 2, 0xbd);
@@ -146,7 +149,7 @@ export function layout(len: i32): i32 {
 
 // The offset (from inBase) of the U+FFFD at the arena's start.
 export function fffdOff(): i32 {
-  return ((inBase + inCap + 16 + 15) & -16) - inBase;
+  return ((inBase + inLen + 16 + 15) & -16) - inBase;
 }
 
 function pushError(code: i32, off: i32): void {
