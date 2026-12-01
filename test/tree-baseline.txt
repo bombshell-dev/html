@@ -1,0 +1,23 @@
+# Known tree-construction failures, grouped by cause. Each line is "<file>#<index>", plus " script-on" for a run with
+# the scripting flag; test/tree.test.ts fails when a listed case passes, so the list only shrinks.
+
+# The expected trees need script execution (document.write, DOM mutation from <script>), which a parser that runs
+# no scripts cannot produce.
+scripted_adoption01.dat#0 script-on
+scripted_ark.dat#0 script-on
+scripted_foster01.dat#0 script-on
+scripted_foster01.dat#1 script-on
+scripted_webkit01.dat#0 script-on
+scripted_webkit01.dat#1 script-on
+
+# The expected trees include selectedcontent clones of the selected option, made by the option element's "children
+# parsed" steps and selectedness (https://html.spec.whatwg.org/multipage/form-elements.html). That is DOM behavior
+# for the consumer of the op log, not tree construction.
+webkit02.dat#44
+webkit02.dat#44 script-on
+webkit02.dat#45
+webkit02.dat#45 script-on
+webkit02.dat#46
+webkit02.dat#46 script-on
+webkit02.dat#47
+webkit02.dat#47 script-on
