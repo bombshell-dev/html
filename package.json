@@ -26,6 +26,8 @@
 	},
 	"scripts": {
 		"build": "./scripts/build.sh",
+		"build:engine": "node scripts/engine.mjs",
+		"check:engine": "node scripts/engine.mjs --check",
 		"vendor": "./scripts/vendor.sh",
 		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run --config ../../vitest.config.mts --root . test/",
 		"bench": "node scripts/bench.ts",

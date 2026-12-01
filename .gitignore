@@ -1,4 +1,3 @@
 build/
 vendor/
 engine/hooks.zena
-src/wasm.ts
