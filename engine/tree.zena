@@ -14,32 +14,32 @@ import {
   T_SYSTEM_LEN, T_FORCE_QUIRKS,
 } from './layout.zena';
 import {
-  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_OPEN, R_AFE, R_TMPL, R_PEND, S_DATA, S_RCDATA,
-  S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
+  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_OPEN, R_AFE, R_TMPL, R_PEND, R_ARK, R_AIDX, R_OUT,
+  S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
 } from './token.zena';
 import {
-  ATOM_COUNT, atomAt, atomCat, atomFlags, AF_SVG_TAG_ADJ, K_SPECIAL, K_SCOPE, K_LIST_SCOPE, K_BUTTON_SCOPE, K_TABLE_SCOPE,
-  K_IMPLIED_END, K_THOROUGH, K_FOSTER, K_HEADING, K_TABLE_TAG, K_BREAKOUT, BS_HTML, BS_HEAD, BS_BODY, BS_FRAMESET,
-  BS_BLOCK, BS_HEADING, BS_PRE, BS_FORM, BS_LI, BS_DDDT, BS_PLAINTEXT, BS_BUTTON, BS_A, BS_FORMATTING, BS_NOBR,
-  BS_APPLET, BS_TABLE, BS_VOID, BS_INPUT, BS_PARAM, BS_HR, BS_IMAGE, BS_TEXTAREA, BS_XMP, BS_IFRAME, BS_NOEMBED,
-  BS_NOSCRIPT, BS_SELECT, BS_OPTION, BS_OPTGROUP, BS_RB, BS_RP, BS_MATH, BS_SVG, BS_IGNORE, BE_BODY, BE_HTML,
-  BE_BLOCK, BE_FORM, BE_P, BE_LI, BE_DDDT, BE_HEADING, BE_FORMATTING, BE_APPLET, BE_BR, A_A, A_ADDRESS,
-  A_ANNOTATION_XML, A_BASE, A_BASEFONT, A_BGSOUND, A_BODY, A_BR, A_BUTTON, A_CAPTION, A_COL, A_COLGROUP, A_COLOR,
-  A_DD, A_DIV, A_DT, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET, A_H1, A_H2, A_H6, A_HEAD, A_HTML, A_IFRAME, A_IMG, A_INPUT, A_LI,
-  A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR, A_NOEMBED, A_NOFRAMES, A_NOSCRIPT, A_OL, A_OPTGROUP, A_OPTION, A_P,
-  A_PLAINTEXT, A_RTC, A_RUBY, A_SCRIPT, A_SELECT, A_SIZE, A_STYLE, A_SVG, A_TABLE, A_TBODY, A_TD, A_TEMPLATE,
-  A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR, A_TYPE, A_UL, A_XMP,
+  atomAt, atomCat, atomFlags, AF_SVG_TAG_ADJ, K_SPECIAL, K_SCOPE, K_IMPLIED_END, K_THOROUGH, K_FOSTER, K_HEADING,
+  K_TABLE_TAG, K_BREAKOUT, BS_HTML, BS_HEAD, BS_BODY, BS_FRAMESET, BS_BLOCK, BS_HEADING, BS_PRE, BS_FORM, BS_LI,
+  BS_DDDT, BS_PLAINTEXT, BS_BUTTON, BS_A, BS_FORMATTING, BS_NOBR, BS_APPLET, BS_TABLE, BS_VOID, BS_INPUT, BS_PARAM,
+  BS_HR, BS_IMAGE, BS_TEXTAREA, BS_XMP, BS_IFRAME, BS_NOEMBED, BS_NOSCRIPT, BS_SELECT, BS_OPTION, BS_OPTGROUP, BS_RB,
+  BS_RP, BS_MATH, BS_SVG, BS_IGNORE, BE_BODY, BE_HTML, BE_BLOCK, BE_FORM, BE_P, BE_LI, BE_DDDT, BE_HEADING,
+  BE_FORMATTING, BE_APPLET, BE_BR, A_A, A_ADDRESS, A_ANNOTATION_XML, A_BASE, A_BASEFONT, A_BGSOUND, A_BODY, A_BR,
+  A_BUTTON, A_CAPTION, A_COL, A_COLGROUP, A_COLOR, A_DD, A_DIV, A_DT, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET,
+  A_H1, A_H2, A_H6, A_HEAD, A_HTML, A_IFRAME, A_IMG, A_INPUT, A_LI, A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR,
+  A_NOEMBED, A_NOFRAMES, A_NOSCRIPT, A_OL, A_OPTGROUP, A_OPTION, A_P, A_PLAINTEXT, A_RTC, A_RUBY, A_SCRIPT, A_SELECT,
+  A_SIZE, A_STYLE, A_SVG, A_TABLE, A_TBODY, A_TD, A_TEMPLATE, A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR,
+  A_TYPE, A_UL, A_XMP,
 } from './atoms.zena';
 import {
   L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN,
 } from './treedata.zena';
-import { nameIntern, nameFind, nameRec, NR_HEAD } from './names.zena';
+import { nameIntern, nameFind, nameRec, nameHash, NR_HEAD } from './names.zena';
 import {
-  NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, C_HTML_IP,
-  C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf, kindOf, qOf, catOf, newNode,
-  insertAt, removeNode, moveChildren, matchCI, sameBytes, tokenAttr, tokenAttrIs, elementCat, createElement,
-  cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, documentHasDoctype, insertText, createMarkup,
-  createDoctype, quirksRecord,
+  NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, N_AFE,
+  N_ATTR, N_NATTR, C_HTML_IP, C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf,
+  kindOf, qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, tokenAttr, tokenAttrIs, elementCat,
+  createElement, cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, documentHasDoctype, insertText,
+  createMarkup, createDoctype, quirksRecord,
 } from './oplog.zena';
 
 @external("rt", "rt_move")
@@ -85,7 +85,6 @@ let M_AFTER_AFTER_FRAMESET: i32 = 20;
 
 // An entry in the list of active formatting elements that is not an element.
 let MARKER: i32 = -1;
-let BOOKMARK: i32 = -2;
 
 // The parse's configuration (treeConfig) and state.
 var cfgContext: i32 = 0;
@@ -133,7 +132,7 @@ let H_SCOPE: i32 = KEY + 2048 * 4;
 let H_SPECIAL: i32 = H_SCOPE + 4;
 let H_LI: i32 = H_SCOPE + 8;
 let H_HTML: i32 = H_SCOPE + 12;
-let KEY_HEADS_END: i32 = 2052;
+let KEY_HEADS_END: i32 = 3584;
 // Keys from here on are interned names: (record << 1 | foreign) + KEY_NAME.
 let KEY_NAME: i32 = 4096;
 
@@ -467,68 +466,250 @@ function stackBegin(): void {
   }
 }
 
-function afeLen(): i32 {
-  return regLen(R_AFE) >> 2;
+// The list of active formatting elements, as a doubly linked list of records in R_AFE (freed records are reused).
+// A node's N_AFE holds its record + 1. Each element entry is also on two chains that make the spec's searches one
+// load: the chain of entries with its atom, newest first, whose heads are in KEY (scripts/gen/layout.mjs), and its
+// Noah's Ark class (an ark: same atom and attributes, after the same marker), oldest first. An entry's depth counts
+// the markers older than it, so an entry is after the last marker when its depth is the list's marker count.
+//
+// The list keeps open elements in stack order. So the formatting element the adoption agency finds is the newest
+// with its atom, and its clone, entered at the bookmark, is too, and the newest in its ark.
+let AFE_SIZE: i32 = 36;
+let F_VAL: i32 = 0;
+let F_OLDER: i32 = 4;
+let F_NEWER: i32 = 8;
+let F_TAG_OLDER: i32 = 12;
+let F_TAG_NEWER: i32 = 16;
+let F_DEPTH: i32 = 20;
+let F_ARK: i32 = 24;
+let F_ARK_OLDER: i32 = 28;
+let F_ARK_NEWER: i32 = 32;
+let AFE_TAG: i32 = KEY + 2560 * 4;
+let ARK_SIZE: i32 = 32;
+let ARK_HASH: i32 = 0;
+let ARK_DEPTH: i32 = 4;
+// An element whose attributes stand for the ark's.
+let ARK_REP: i32 = 8;
+let ARK_COUNT: i32 = 12;
+let ARK_OLDEST: i32 = 16;
+let ARK_NEWEST: i32 = 20;
+
+var afeNewest: i32 = -1;
+var afeFree: i32 = -1;
+var afeRecs: i32 = 0;
+var arks: i32 = 0;
+var markers: i32 = 0;
+// The record the clone of the formatting element is entered after.
+var bookmark: i32 = -1;
+
+function rec(r: i32): i32 {
+  return regBase(R_AFE) + r * AFE_SIZE;
 }
 
-function afeAt(i: i32): i32 {
-  return getI32(regBase(R_AFE) + i * 4);
-}
-
-function afeSet(i: i32, v: i32): void {
-  setI32(regBase(R_AFE) + i * 4, v);
-}
-
-function afePush(v: i32): void {
-  setI32(regPush(R_AFE, 4), v);
-}
-
-function afeRemoveAt(i: i32): void {
-  let b = regBase(R_AFE);
-  let len = regLen(R_AFE);
-  memMove(b + i * 4, b + i * 4 + 4, len - i * 4 - 4);
-  regSetLen(R_AFE, len - 4);
-}
-
-function afeInsertAt(i: i32, v: i32): void {
-  regPush(R_AFE, 4);
-  let b = regBase(R_AFE);
-  let len = regLen(R_AFE);
-  memMove(b + i * 4 + 4, b + i * 4, len - i * 4 - 4);
-  setI32(b + i * 4, v);
+function afeAt(r: i32): i32 {
+  return getI32(rec(r));
 }
 
 function afeIndex(id: i32): i32 {
-  var i = afeLen() - 1;
-  while (i >= 0 && afeAt(i) != id) i = i - 1;
-  return i;
+  return getI32(node(id) + N_AFE) - 1;
 }
 
-// The index after the last marker (0 without one).
-function afeScopeStart(): i32 {
-  var i = afeLen() - 1;
-  while (i >= 0 && afeAt(i) != MARKER) i = i - 1;
-  return i + 1;
+function ark(a: i32): i32 {
+  return regBase(R_ARK) + a * ARK_SIZE;
 }
 
-// The last element after the last marker with qualified atom q, or -1.
-function afeFindQ(q: i32): i32 {
-  var i = afeLen() - 1;
-  while (i >= 0) {
-    let e = afeAt(i);
-    if (e == MARKER) return -1;
-    if (e >= 0 && qOf(e) == q) return i;
+function fmix(x: i32): i32 {
+  var h = x ^ (x >>> 16);
+  h = h * -2048144789;
+  h = h ^ (h >>> 13);
+  h = h * -1028477387;
+  return h ^ (h >>> 16);
+}
+
+// A hash of el's atom and attribute set (a sum, as the set has no order) and the marker count.
+function arkHash(el: i32): i32 {
+  let e = node(el);
+  var r = regBase(R_OUT) + getI32(e + N_ATTR);
+  var i = getI32(e + N_NATTR);
+  var sum = 0;
+  while (i > 0) {
+    let n = nameHash(inBase + getI32(r + 4), getI32(r + 8));
+    sum = sum + fmix(n * 31 + nameHash(inBase + getI32(r + 12), getI32(r + 16)));
+    r = r + 20;
     i = i - 1;
   }
-  return -1;
+  return fmix(sum ^ fmix(qOf(el) + markers * -1640531535));
+}
+
+function arkSlot(i: i32): i32 {
+  return regBase(R_AIDX) + i * 4;
+}
+
+function arkIndex(slots: i32): void {
+  regSetLen(R_AIDX, 0);
+  regPush(R_AIDX, slots * 4);
+  var i = 0;
+  while (i < slots) {
+    setI32(arkSlot(i), 0);
+    i = i + 1;
+  }
+  let mask = slots - 1;
+  var a = 0;
+  while (a < arks) {
+    var s = getI32(ark(a) + ARK_HASH) & mask;
+    while (getI32(arkSlot(s)) != 0) s = (s + 1) & mask;
+    setI32(arkSlot(s), a + 1);
+    a = a + 1;
+  }
+}
+
+// el's ark after the last marker, created if new.
+function arkFor(el: i32): i32 {
+  if ((arks + 1) * 2 > regLen(R_AIDX) >> 2) {
+    var size = 64;
+    while (size < (arks + 1) * 4) size = size * 2;
+    arkIndex(size);
+  }
+  let h = arkHash(el);
+  let mask = (regLen(R_AIDX) >> 2) - 1;
+  var i = h & mask;
+  var empty = -1;
+  while (true) {
+    let v = getI32(arkSlot(i));
+    if (v == 0) break;
+    let a = v - 1;
+    if (getI32(ark(a) + ARK_HASH) == h && getI32(ark(a) + ARK_DEPTH) == markers) {
+      let rep = getI32(ark(a) + ARK_REP);
+      if (getI32(ark(a) + ARK_COUNT) == 0) {
+        if (empty < 0) empty = a;
+      } else if (qOf(rep) == qOf(el) && sameAttrs(rep, el)) {
+        return a;
+      }
+    }
+    i = (i + 1) & mask;
+  }
+  if (empty >= 0) {
+    setI32(ark(empty) + ARK_REP, el);
+    return empty;
+  }
+  let count = arks;
+  arks = arks + 1;
+  let k = regPush(R_ARK, ARK_SIZE);
+  setI32(k + ARK_HASH, h);
+  setI32(k + ARK_DEPTH, markers);
+  setI32(k + ARK_REP, el);
+  setI32(k + ARK_COUNT, 0);
+  setI32(k + ARK_OLDEST, -1);
+  setI32(k + ARK_NEWEST, -1);
+  setI32(arkSlot(i), count + 1);
+  return count;
+}
+
+// Enters val (an element, or MARKER) after the record older (-1: as the oldest) in ark a (-1: none).
+function afeEnter(val: i32, older: i32, a: i32): void {
+  var r = afeFree;
+  if (r >= 0) {
+    afeFree = getI32(rec(r) + F_OLDER);
+  } else {
+    r = afeRecs;
+    afeRecs = afeRecs + 1;
+    regPush(R_AFE, AFE_SIZE);
+  }
+  var newer = afeNewest;
+  if (older >= 0) newer = getI32(rec(older) + F_NEWER);
+  let e = rec(r);
+  setI32(e + F_VAL, val);
+  setI32(e + F_OLDER, older);
+  setI32(e + F_NEWER, newer);
+  setI32(e + F_DEPTH, markers);
+  setI32(e + F_ARK, a);
+  if (newer >= 0) setI32(rec(newer) + F_OLDER, r);
+  else afeNewest = r;
+  if (older >= 0) setI32(rec(older) + F_NEWER, r);
+  if (val == MARKER) {
+    markers = markers + 1;
+    return;
+  }
+  setI32(node(val) + N_AFE, r + 1);
+  let t = AFE_TAG + (qOf(val) & 0xffff) * 4;
+  let prev = getI32(t);
+  setI32(e + F_TAG_OLDER, prev);
+  setI32(e + F_TAG_NEWER, -1);
+  if (prev >= 0) setI32(rec(prev) + F_TAG_NEWER, r);
+  setI32(t, r);
+  let k = ark(a);
+  let last = getI32(k + ARK_NEWEST);
+  setI32(e + F_ARK_OLDER, last);
+  setI32(e + F_ARK_NEWER, -1);
+  if (last >= 0) setI32(rec(last) + F_ARK_NEWER, r);
+  else setI32(k + ARK_OLDEST, r);
+  setI32(k + ARK_NEWEST, r);
+  setI32(k + ARK_COUNT, getI32(k + ARK_COUNT) + 1);
+}
+
+function afeRemoveAt(r: i32): void {
+  let e = rec(r);
+  let val = getI32(e + F_VAL);
+  let older = getI32(e + F_OLDER);
+  let newer = getI32(e + F_NEWER);
+  if (newer >= 0) setI32(rec(newer) + F_OLDER, older);
+  else afeNewest = older;
+  if (older >= 0) setI32(rec(older) + F_NEWER, newer);
+  if (val == MARKER) {
+    markers = markers - 1;
+  } else {
+    setI32(node(val) + N_AFE, 0);
+    let to = getI32(e + F_TAG_OLDER);
+    let tn = getI32(e + F_TAG_NEWER);
+    if (to >= 0) setI32(rec(to) + F_TAG_NEWER, tn);
+    if (tn >= 0) setI32(rec(tn) + F_TAG_OLDER, to);
+    else setI32(AFE_TAG + (qOf(val) & 0xffff) * 4, to);
+    let k = ark(getI32(e + F_ARK));
+    let ao = getI32(e + F_ARK_OLDER);
+    let an = getI32(e + F_ARK_NEWER);
+    if (ao >= 0) setI32(rec(ao) + F_ARK_NEWER, an);
+    else setI32(k + ARK_OLDEST, an);
+    if (an >= 0) setI32(rec(an) + F_ARK_OLDER, ao);
+    else setI32(k + ARK_NEWEST, ao);
+    setI32(k + ARK_COUNT, getI32(k + ARK_COUNT) - 1);
+  }
+  setI32(e + F_OLDER, afeFree);
+  afeFree = r;
+}
+
+// Puts el in place of the element at record r.
+function afeSet(r: i32, el: i32): void {
+  setI32(node(afeAt(r)) + N_AFE, 0);
+  setI32(rec(r), el);
+  setI32(node(el) + N_AFE, r + 1);
+}
+
+function pushMarker(): void {
+  afeEnter(MARKER, afeNewest, -1);
+}
+
+// The newest element after the last marker with qualified atom q, or -1.
+function afeFindQ(q: i32): i32 {
+  let r = getI32(AFE_TAG + (q & 0xffff) * 4);
+  if (r < 0 || getI32(rec(r) + F_DEPTH) != markers) return -1;
+  return r;
 }
 
 function clearToMarker(): void {
-  while (afeLen() > 0) {
-    let e = afeAt(afeLen() - 1);
-    regSetLen(R_AFE, regLen(R_AFE) - 4);
-    if (e == MARKER) return;
+  while (afeNewest >= 0) {
+    let r = afeNewest;
+    let marker = afeAt(r) == MARKER;
+    afeRemoveAt(r);
+    if (marker) return;
   }
+}
+
+function afeBegin(): void {
+  afeNewest = -1;
+  afeFree = -1;
+  afeRecs = 0;
+  arks = 0;
+  markers = 0;
 }
 
 function tmplPush(m: i32): void {
@@ -656,43 +837,33 @@ function insertMarkup(kind: i32, parent: i32): void {
   insertAt(createMarkup(kind), locParent, locRef);
 }
 
+// Pushes el, removing the oldest of its ark beyond three (Noah's Ark).
 function pushFormatting(el: i32): void {
-  let q = qOf(el);
-  let start = afeScopeStart();
-  var count = 0;
-  var earliest = -1;
-  var i = afeLen() - 1;
-  while (i >= start) {
-    let e = afeAt(i);
-    if (qOf(e) == q && sameAttrs(e, el)) {
-      count = count + 1;
-      earliest = i;
-    }
-    i = i - 1;
-  }
-  if (count >= 3) afeRemoveAt(earliest);
-  afePush(el);
+  let a = arkFor(el);
+  afeEnter(el, afeNewest, a);
+  if (getI32(ark(a) + ARK_COUNT) > 3) afeRemoveAt(getI32(ark(a) + ARK_OLDEST));
 }
 
 function reconstruct(): void {
-  let n = afeLen();
-  if (n == 0) return;
-  let last = afeAt(n - 1);
+  let n = afeNewest;
+  if (n < 0) return;
+  let last = afeAt(n);
   if (last == MARKER || isOpen(last)) return;
-  var i = n - 1;
-  while (i > 0) {
-    let e = afeAt(i - 1);
+  var r = n;
+  while (true) {
+    let o = getI32(rec(r) + F_OLDER);
+    if (o < 0) break;
+    let e = afeAt(o);
     if (e == MARKER || isOpen(e)) break;
-    i = i - 1;
+    r = o;
   }
-  while (i < n) {
-    let e = afeAt(i);
+  while (r >= 0) {
     place(-1);
-    let el = cloneElement(e);
+    let el = cloneElement(afeAt(r));
     insertElementAtPlace(el);
     push(el);
-    afeSet(i, el);
-    i = i + 1;
+    afeSet(r, el);
+    r = getI32(rec(r) + F_NEWER);
   }
 }
 
@@ -730,7 +901,7 @@ function adoption(subject: i32): boolean {
     }
     let fb = nodeAt(fbi);
     let common = nodeAt(below(si));
-    afeInsertAt(fi + 1, BOOKMARK);
+    bookmark = fi;
     var bookmarkMoved = false;
     var lastNode = fb;
     var idx = fbi;
@@ -754,8 +925,7 @@ function adoption(subject: i32): boolean {
       replaceOpen(nd, ne);
       nd = ne;
       if (!bookmarkMoved) {
-        afeRemoveAt(afeIndex(BOOKMARK));
-        afeInsertAt(afeIndex(ne) + 1, BOOKMARK);
+        bookmark = ai;
         bookmarkMoved = true;
       }
       appendMove(lastNode, nd);
@@ -773,8 +943,8 @@ function adoption(subject: i32): boolean {
       insertAt(lastNode, target, ref);
     }
     let ne = cloneElement(fe);
-    afeRemoveAt(afeIndex(fe));
-    afeSet(afeIndex(BOOKMARK), ne);
+    afeEnter(ne, bookmark, getI32(rec(fi) + F_ARK));
+    afeRemoveAt(fi);
     replaceFormatting(fe, slotOf(fb), ne);
     moveChildren(fb, ne);
     insertAt(ne, fb, -1);
@@ -1269,7 +1439,7 @@ function startHead(): void {
     return;
   }
   if (a == A_TEMPLATE) {
-    afePush(MARKER);
+    pushMarker();
     framesetOk = false;
     mode = M_IN_TEMPLATE;
     tmplPush(M_IN_TEMPLATE);
@@ -1422,7 +1592,7 @@ function startBody(): void {
   if (g == BS_APPLET) {
     reconstruct();
     insertHtml();
-    afePush(MARKER);
+    pushMarker();
     framesetOk = false;
     return;
   }
@@ -1525,7 +1695,7 @@ function startTable(): void {
   let a = getI32(T_ATOM);
   if (a == A_CAPTION) {
     clearToContext(A_TABLE, -1, -1);
-    afePush(MARKER);
+    pushMarker();
     insertHtml();
     mode = M_IN_CAPTION;
     return;
@@ -1655,7 +1825,7 @@ function startRow(): void {
     clearToContext(A_TR, -1, -1);
     insertHtml();
     mode = M_IN_CELL;
-    afePush(MARKER);
+    pushMarker();
     return;
   }
   if (a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
@@ -2130,6 +2300,7 @@ export function treeBegin(): void {
   oplogBegin();
   templates = 0;
   stackBegin();
+  afeBegin();
   headPtr = -1;
   formPtr = -1;
   framesetOk = true;

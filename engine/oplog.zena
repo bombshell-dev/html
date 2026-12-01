@@ -10,6 +10,7 @@ import {
   K_MATHML_TEXT_IP, K_SVG_SPECIAL, A_ANNOTATION_XML, A_ENCODING, A_TEMPLATE,
 } from './atoms.zena';
 import { L_TEXT_HTML, L_XHTML } from './treedata.zena';
+import { nameIntern, nameFind, nameRec, NR_MARK, NR_AUX } from './names.zena';
 
 @external("rt", "rt_move")
 declare function memMove(dst: i32, src: i32, len: i32): void;
@@ -42,9 +43,9 @@ export let NK_OTHER: i32 = 4;
 
 // A mirror record: links (-1 for none), kind, qualified atom, category word, the name's (offset, length) for an
 // element whose name is not an atom, its attribute records' byte offset in R_OUT and count, and AUX: a template's
-// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them; OPEN belongs to the
-// builder (1 while the node is on its stack of open elements).
-let NODE_SIZE: i32 = 56;
+// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them; OPEN and AFE belong
+// to the builder (its stack of open elements and list of active formatting elements).
+let NODE_SIZE: i32 = 60;
 export let N_PARENT: i32 = 0;
 export let N_FIRST: i32 = 4;
 export let N_LAST: i32 = 8;
@@ -55,10 +56,11 @@ let N_Q: i32 = 24;
 let N_CAT: i32 = 28;
 export let N_NAME: i32 = 32;
 export let N_NLEN: i32 = 36;
-let N_ATTR: i32 = 40;
-let N_NATTR: i32 = 44;
+export let N_ATTR: i32 = 40;
+export let N_NATTR: i32 = 44;
 export let N_AUX: i32 = 48;
 export let N_OPEN: i32 = 52;
+export let N_AFE: i32 = 56;
 
 let ATTR_WORDS: i32 = 5;
 
@@ -132,6 +134,7 @@ export function newNode(kind: i32, q: i32, cat: i32): i32 {
   setI32(n + N_NATTR, 0);
   setI32(n + N_AUX, -1);
   setI32(n + N_OPEN, 0);
+  setI32(n + N_AFE, 0);
   return id;
 }
 
@@ -411,13 +414,38 @@ export function hasAttr(el: i32, r: i32): boolean {
   return false;
 }
 
+var attrMark: i32 = 0;
+
+// Whether elements a and b have the same attributes. Names are unique per element, so a long list pairs its
+// attributes by name through the names table (engine/names.zena) instead of comparing every pair.
 export function sameAttrs(a: i32, b: i32): boolean {
-  let x = node(a);
-  let y = node(b);
-  let n = getI32(x + N_NATTR);
-  if (n != getI32(y + N_NATTR)) return false;
-  let pa = regBase(R_OUT) + getI32(x + N_ATTR);
-  let pb = regBase(R_OUT) + getI32(y + N_ATTR);
+  let n = getI32(node(a) + N_NATTR);
+  if (n != getI32(node(b) + N_NATTR)) return false;
+  let oa = getI32(node(a) + N_ATTR);
+  let ob = getI32(node(b) + N_ATTR);
+  if (n > 8) {
+    attrMark = attrMark + 1;
+    var i = 0;
+    while (i < n) {
+      let ra = regBase(R_OUT) + oa + i * 20;
+      let r = nameRec(nameIntern(getI32(ra + 4), getI32(ra + 8)));
+      setI32(r + NR_MARK, attrMark);
+      setI32(r + NR_AUX, i);
+      i = i + 1;
+    }
+    var j = 0;
+    while (j < n) {
+      let rb = regBase(R_OUT) + ob + j * 20;
+      let k = nameFind(inBase + getI32(rb + 4), getI32(rb + 8));
+      if (k < 0 || getI32(nameRec(k) + NR_MARK) != attrMark) return false;
+      let ra = regBase(R_OUT) + oa + getI32(nameRec(k) + NR_AUX) * 20;
+      if (!attrNameEq(ra, rb) || !attrValueEq(ra, rb)) return false;
+      j = j + 1;
+    }
+    return true;
+  }
+  let pa = regBase(R_OUT) + oa;
+  let pb = regBase(R_OUT) + ob;
   var i = 0;
   while (i < n) {
     let ra = pa + i * 20;
