@@ -6,10 +6,11 @@ shipping engine (tree construction writing an op log, [Tree construction](#tree-
 `build/tokens.wasm`, the tokenizer test engine (the token-stream sink). The tokenizer sections below measure
 `tokens.wasm` as phase 1 built it.
 
-Current size of `tokens.wasm`: **37,290 B raw / 19,674 B gzip -9 / 17,280 B brotli -11**, zero imports. It grew
+Current size of `tokens.wasm`: **37,335 B raw / 19,700 B gzip -9 / 17,299 B brotli -11**, zero imports. It grew
 by 727 B raw and 344 B gzip since the phase 1 numbers below because it links the same atom table as `html.wasm`,
-which now carries tree construction's category words, and by 744 B raw and 379 B gzip more for the names table
-that finds duplicate attributes on a tag with many ([Algorithmic complexity](#algorithmic-complexity)).
+which now carries tree construction's category words, by 744 B raw and 379 B gzip more for the names table that
+finds duplicate attributes on a tag with many ([Algorithmic complexity](#algorithmic-complexity)), and by 45 B raw
+for zeroing the gap before the arena ([Replay](#replay)) and the stop state ([Fragment fast path](#fragment-fast-path)).
 
 Throughput is measured with `node scripts/bench.ts 15` on `vendor/corpus` (`scripts/corpus.sh`: three WHATWG spec
 pages, two Wikipedia articles and one MDN page, 3.21 MB), Node 24.16, Apple Silicon, median of 15 alternating
@@ -74,10 +75,10 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 Everything in this section is for `build/html.wasm`: the tokenizer with tree construction (`engine/tree.zena`) as
 its sink, writing the op log described in [op-log.md](op-log.md).
 
-Current size: **59,528 B raw / 27,789 B gzip -9 / 24,562 B brotli -11**, zero imports. `src/wasm.ts` (brotli -11
-and Z85) is 31,635 B. Tree construction adds about 22.2 KB raw and 8.1 KB gzip to the tokenizer. `wasm-opt
---metrics` reports 25,632 B of memory data and 152 functions; the largest function is 2,406 B, well inside V8's
-baseline tier.
+Current size, with the fragment fast path: **61,331 B raw / 28,646 B gzip -9 / 25,354 B brotli -11**, zero
+imports. `src/wasm.ts` (brotli -11 and Z85) is 32,625 B. Tree construction adds about 24.0 KB raw and 8.9 KB gzip to
+the tokenizer. `wasm-opt --metrics` reports 25,632 B of memory data and 166 functions; the largest function is
+2,434 B, well inside V8's baseline tier.
 
 Throughput with `node scripts/bench-tree.ts 15` on the same corpus, same machine, median of 15 alternating rounds,
 three runs:
@@ -115,18 +116,11 @@ parse5 8.1.
 
 ### The seam for the innerHTML fast path
 
-The next phase adds a second builder for a common subset of fragment input, in this engine, which bails to this one
-on anything outside the subset. The pieces it needs are in place:
-
-- `engine/sink-tree.zena` is the only place hooks reach a builder, so routing tokens to either builder is a change
-  there.
-- `engine/oplog.zena` writes every record and keeps the mirror, so both builders emit the same log for the same
-  tree.
-- `treeBegin` resets all builder state by zeroing region lengths and a few globals and filling `KEY`'s 3,584 index
-  heads with one `memory.fill`, and `tokenize` resets the tokenizer and lays the regions out again, so a bail
-  reparses from byte 0 in the same instance at the cost of the bytes already parsed.
-- What is missing is a way to stop the tokenizer mid-input. A start or end tag hook already returns the tokenizer
-  state to continue in, so a stop state that `resume` returns on is a one-line addition when the fast path lands.
+The fast path ([Fragment fast path](#fragment-fast-path)) plugs in where this section said it would:
+`engine/sink-tree.zena` routes the hooks, both builders write through `engine/oplog.zena`, and a tag hook stops the
+tokenizer by returning `S_STOP`, on which `resume` returns 1. A bail reparses from byte 0 in the same instance:
+`tokenize` lays the regions out again, and `treeBegin` resets the builder by zeroing region lengths and a few
+globals and filling `KEY`'s 3,584 index heads with one `memory.fill`.
 
 ### Tried and rejected
 
@@ -290,3 +284,107 @@ ms for the counting sink.
 
 With the counting sink `replay()` spends 29% in its own loop, 20% building attributes, 17% decoding, 10% building
 the offset table and 5% in GC. With plain objects the sink's allocation is about 6 ms of the 16 ms.
+
+## Fragment fast path
+
+`@clack/ui` sets `innerHTML` with author-written markup of ordinary tags, so most of its parses are fragments that
+never need the tree construction algorithm's repairs. `engine/fast.zena` is a second tree builder for that input,
+modeled on WebKit's `HTMLDocumentParserFastPath.cpp`, which bails to the full parser on anything outside a subset.
+Unlike WebKit's, which tokenizes for itself, this one keeps the shared tokenizer, so attribute parsing, character
+references, comments and newline normalization stay exactly the full parser's. It replaces only tree construction.
+
+`parse()` tries it first for a fragment whose context element runs plain "in body" rules: an HTML element whose fragment
+parse starts the tokenizer in the data state (`treeInitialState`) and whose category word lacks `K_CONTEXT_NOT_BODY`
+(`caption colgroup frameset html select table tbody template tfoot thead tr`). A context name that is not an atom, such
+as a custom element, qualifies. Documents never try it. Flag bit 7 (`F_FULL`, `fastPath: false` in `src/index.ts`) skips
+it, and `fastResult()` reports what happened: not tried, accepted, or the bail reason.
+
+On a bail the fast path stops the tokenizer at the next tag, and `parse()` reparses from byte 0 with the full builder in
+the same instance. The reparse resets everything a parse owns: `tokenize` lays the regions out again and `treeBegin`
+resets the builder.
+
+### The subset
+
+The fast path accepts input on which the full builder never repairs anything. Every element is inserted at the current
+node. Every end tag closes the current node. The only implied end tags are the trivial ones: closing an open `p`, `li`,
+`dd` or `dt` with nothing but those elements above it. On such input the full builder's list of active formatting
+elements always equals the set of open formatting elements, so "reconstruct the active formatting elements" never
+inserts anything, and the adoption agency algorithm always finds its formatting element as the current node and pops it.
+No scope boundary is ever open, so every "in scope" check reduces to "is it open". Under those invariants the fast path
+makes the same `engine/oplog.zena` calls in the same order, so the log is byte-identical by construction, and the
+differential test checks it.
+
+Every subset test reads the tag's category word: the "in body" start tag rule in bits 16-21 and end tag rule in bits
+24-31, and the special, implied-end and heading bits.
+
+| Token | Accepted | Bails |
+| --- | --- | --- |
+| Start tag, rule "any other" (custom elements, `span`, `label`, ...) or formatting (`b i em strong code small s u font ...`) | Inserted at the current node and pushed. | |
+| `area br embed img keygen wbr input param source track` | Inserted, not pushed. | |
+| `a` | Inserted and pushed. | Another `a` is open (the full builder runs the adoption agency). |
+| Block (`div p ul ol section ...`), headings, `pre listing`, `hr` | Close an open `p` first if only `p`, `li`, `dd` or `dt` lie above it. `pre` drops a leading newline. | The `p` has anything else above it. A heading while a heading is the current node. |
+| `li`, `dd`, `dt` | Close the open item the full builder would close if only `p`, `li`, `dd` or `dt` lie above it. | Anything else lies above it, or the search passes 32 elements. |
+| End tag | Pops the current node when it matches. A block, `p`, `li`, `dd`, `dt` or heading end tag may close an unclosed `p`, `li`, `dd` or `dt` above its element first. | Anything else, including a stray end tag. |
+| Text | Inserted at the current node, NULs dropped. | |
+| Comment | Inserted at the current node. | |
+| DOCTYPE, processing instruction | | Always. |
+| Any other start tag (`table`, `template`, `select`, `option`, `button`, `form`, `svg`, `math`, `script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noscript`, `nobr`, `image`, `body`, `html`, `head`-only tags, ...) | | Always. |
+
+A CDATA section in HTML content is a bogus comment token, so the fast path handles it as a comment, as the full builder
+does.
+
+The subset differs from WebKit's in both directions. WebKit accepts 18 tags and validates content models (no flow
+content inside `p`, only `li` inside `ul`), so it rejects `<p>a<p>b` and `<ul><li>a<li>b</ul>`. Here the in-body rule
+groups admit every ordinary tag at once, and the trivial implied end tags make unclosed `p` and `li` acceptable, which
+author markup uses. WebKit accepts `button`, `select`, `option` and `label`; this subset leaves out `button` (a
+button-scope boundary, which would end "p in scope is p open") and `select` and `option` (their own rules).
+WebKit also rejects comments, `img` (it starts loads) and `on*` attributes (they could run twice after a bail). The
+op log has no side effects, so those reasons do not apply here.
+
+### Measurements
+
+`node scripts/fast-report.ts`, inputs from `test/fragments.ts`:
+
+| Inputs | Count | Eligible | Accepted, of eligible | Bails |
+| --- | --- | --- | --- | --- |
+| WPT tree-construction fragment cases | 412 | 74 | 5.4% | tag 44, end 26 |
+| WPT document cases as `body` fragments | 3,492 | 3,492 | 11.1% | tag 1,551, markup 1,393, end 132, close 18, nest 10 |
+| Corpus elements' innerHTML in their own element | 2,060 | 1,926 | 91.7% (64.6% of bytes) | tag 159 |
+| Generated subset markup | 3,000 | 3,000 | 100% | none |
+| Generated subset markup with out-of-subset constructs spliced in | 5,000 | 3,233 | 6.9% | tag 1,870, end 472, close 365, nest 134, markup 168 |
+
+The WPT cases exist to exercise the repairs, so they mostly bail. On the corpus, the remaining start tag bails are
+`link` 110 and `meta` 3 (Wikipedia's inline metadata), `table` 19, `template` 11, `button` 7, `svg` 4, `style` 4,
+`form` 1. `dl` lists caused 69 more bails before `dd` and `dt` joined the subset. `link` and `meta` are void in
+body, but they share the "in head" start tag rule with `script`, `style`, `template` and `title`, so admitting them
+needs that group split in `scripts/gen/categories.mjs` and `engine/tree.zena`. `@clack/ui` markup does not use them.
+
+Speed with `node scripts/bench-fragment.ts 21`, Node 24, Apple Silicon, medians of 21 alternating rounds, then the
+median of five runs, 100 generated subset fragments per size band in a `div`. The machine was shared, so compare
+within a row. The generator puts a character reference in about 15% of words, which makes the tokenizer a larger
+share than in plain markup.
+
+| Band | Fast path, engine | Full builder, engine | `parse()` fast / full | `parse()` + `replay()` fast / full | parse5 `parseFragment` |
+| --- | --- | --- | --- | --- | --- |
+| 200-600 B (mean 372 B) | 3.28 us | 4.32 us | 4.52 / 5.29 us | 7.79 / 8.71 us | 21.1 us |
+| 1-2 KB (mean 1,363 B) | 8.60 us | 10.6 us | 10.1 / 12.2 us | 19.7 / 21.9 us | 64.3 us |
+| 3-6 KB (mean 4,198 B) | 23.3 us | 29.4 us | 26.6 / 33.3 us | 51.7 / 57.9 us | 183 us |
+
+The fast path is 1.23-1.32x the full builder in the engine, 1.17-1.25x through `parse()`, and 1.11-1.12x through
+`parse()` and `replay()`, where replay dominates. Before the complexity fixes, a hand-written 1,080 B menu (nested
+`div`, `ul`, `li`, `span`, `b`, `code`, `a` with classes, no references) parsed in 7.9 us against 11.8 us, 1.5x. Every
+full-builder fragment parse also resets the stack index (`treeBegin` fills `KEY`'s index heads), which the fast path
+skips. A profile of the 1-2 KB band puts about 80% of the fast path's time in the tokenizer.
+
+A bail at the last tag costs 18.2 us against 10.3 us for the full builder alone (1.77x): the input is tokenized twice.
+A bail at the first tag costs 11.1 against 10.6 us. Documents do not try the fast path, and corpus throughput is
+unchanged within noise (283-356 MB/s for both builds on a loaded machine).
+
+Size: the fast path adds 1,799 B raw, 840 B gzip and 701 B brotli to `html.wasm`, and 875 B to `src/wasm.ts`
+(current totals in [Tree construction](#tree-construction)).
+
+### Found on the way
+
+The tokenizer's string builder kept its last start offset across parses, so an empty comment at the start of the input
+wrote the previous parse's offset into the log. The length is 0, so no host saw a difference, but the log depended on
+the previous parse, and the differential test caught it. `tokenize` now resets it.
