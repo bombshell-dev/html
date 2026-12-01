@@ -28,7 +28,8 @@
 		"build": "./scripts/build.sh",
 		"vendor": "./scripts/vendor.sh",
 		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run --config ../../vitest.config.mts --root . test/",
-		"bench": "node scripts/bench.ts"
+		"bench": "node scripts/bench.ts",
+		"bench:tree": "node scripts/bench-tree.ts"
 	},
 	"devEngines": {
 		"packageManager": {
