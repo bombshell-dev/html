@@ -1,21 +1,20 @@
 // WHATWG tree construction (https://html.spec.whatwg.org/multipage/parsing.html#tree-construction), driven token by
-// token from the tokenizer's hooks (engine/sink-tree.zena). It writes an append-only op log (docs/op-log.md) to R_OUT
-// instead of building a tree, and keeps a mirror of the tree in R_NODE (parent and sibling links, element identity)
-// for the questions the algorithm asks of it: a node's parent, whether the node before an insertion point is text.
+// token from the tokenizer's hooks (engine/sink-tree.zena). It builds no tree: engine/oplog.zena writes each node and
+// move to the op log (docs/op-log.md) and keeps the mirror of the tree that the algorithm's questions need.
 //
 // Element identity is a qualified atom, atom | namespace << 16, so "is an HTML p element" is one compare, and a node's
 // category word (scripts/gen/categories.mjs, resolved for its namespace when it is created) answers set membership
 // with one mask. Node ids are creation order; id 0 is the document, or the fragment in the fragment case, where it
 // also stands in for the root html element on the stack of open elements (insertions into the root go to the
 // fragment).
-import { getU8, setU8, getI32, setI32 } from './mem.zena';
+import { getU8, getI32, setI32 } from './mem.zena';
 import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
 import {
   T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
   T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
 } from './layout.zena';
 import {
-  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_ATTR, R_NODE, R_OPEN, R_AFE, R_TMPL, R_PEND, R_OUT,
+  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_OPEN, R_AFE, R_TMPL, R_PEND,
   S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
 } from './token.zena';
 import {
@@ -39,13 +38,16 @@ import {
   L_TEXT_HTML, L_XHTML,
 } from './treedata.zena';
 
+import {
+  NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, NK_ELEMENT, NK_OTHER, N_FIRST, N_NEXT,
+  N_NAME, N_NLEN, N_AUX, C_HTML_IP, C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node,
+  parentOf, kindOf, qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, sameBytes, tokenAttr,
+  tokenAttrIs, elementCat, createElement, cloneElement, addAttrsFromToken, sameAttrs, documentHasElement,
+  documentHasDoctype, insertText, createMarkup, createDoctype, quirksRecord,
+} from './oplog.zena';
+
 @external("rt", "rt_move")
 declare function memMove(dst: i32, src: i32, len: i32): void;
-
-// Namespaces, as stored in a qualified atom's high half.
-export let NS_HTML: i32 = 0;
-export let NS_SVG: i32 = 1;
-export let NS_MATHML: i32 = 2;
 
 // parse() flags (src/index.ts mirrors these).
 export let F_SCRIPTING: i32 = 1;
@@ -61,53 +63,6 @@ export let F_QUIRKS_SHIFT: i32 = 5;
 let QUIRKS_NONE: i32 = 0;
 let QUIRKS_LIMITED: i32 = 1;
 let QUIRKS_FULL: i32 = 2;
-
-// Op codes (docs/op-log.md). A creating op takes the next node id.
-let OP_ELEMENT: i32 = 1;
-let OP_TEXT: i32 = 2;
-let OP_COMMENT: i32 = 3;
-let OP_DOCTYPE: i32 = 4;
-let OP_PI: i32 = 5;
-let OP_CONTENT: i32 = 6;
-let OP_INSERT: i32 = 7;
-let OP_REMOVE: i32 = 8;
-let OP_MOVE_CHILDREN: i32 = 9;
-let OP_APPEND_TEXT: i32 = 10;
-let OP_ADD_ATTRS: i32 = 11;
-let OP_QUIRKS: i32 = 12;
-
-// Node kinds in the mirror.
-let NK_DOCUMENT: i32 = 0;
-let NK_FRAGMENT: i32 = 1;
-let NK_ELEMENT: i32 = 2;
-let NK_TEXT: i32 = 3;
-let NK_OTHER: i32 = 4;
-
-// A mirror record: links (-1 for none), kind, qualified atom, category word, the name's (offset, length) for an
-// element whose name is not an atom, its attribute records' byte offset in R_OUT and count, and AUX: a template's
-// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them.
-let NODE_SIZE: i32 = 52;
-let N_PARENT: i32 = 0;
-let N_FIRST: i32 = 4;
-let N_LAST: i32 = 8;
-let N_PREV: i32 = 12;
-let N_NEXT: i32 = 16;
-let N_KIND: i32 = 20;
-let N_Q: i32 = 24;
-let N_CAT: i32 = 28;
-let N_NAME: i32 = 32;
-let N_NLEN: i32 = 36;
-let N_ATTR: i32 = 40;
-let N_NATTR: i32 = 44;
-let N_AUX: i32 = 48;
-
-let ATTR_WORDS: i32 = 5;
-
-// Element-level category bits beyond the atom table's: HTML integration point, and the bits a mirror record keeps
-// for an HTML element.
-let C_HTML_IP: i32 = 0x8000;
-let C_TEXT_IP: i32 = 0x2000;
-let HTML_CAT_MASK: i32 = 0xfff;
 
 // Insertion modes.
 let M_INITIAL: i32 = 0;
@@ -132,10 +87,6 @@ let M_AFTER_FRAMESET: i32 = 18;
 let M_AFTER_AFTER_BODY: i32 = 19;
 let M_AFTER_AFTER_FRAMESET: i32 = 20;
 
-// Where createElement takes attributes from (a node id >= 0 means a clone of that element's).
-let SRC_TOKEN: i32 = -2;
-let SRC_NONE: i32 = -1;
-
 // An entry in the list of active formatting elements that is not an element.
 let MARKER: i32 = -1;
 let BOOKMARK: i32 = -2;
@@ -157,156 +108,26 @@ var foster: boolean = false;
 var skipLF: boolean = false;
 var tokState: i32 = 0;
 var templates: i32 = 0;
-var nodeCount: i32 = 0;
 var pendNonWs: boolean = false;
-// The op that created the node last, while it is the log's last op: its id and the offset of its parent word, so an
-// append right after creation folds into it.
-var lastNew: i32 = -1;
-var lastNewParentAt: i32 = -1;
-// The text node last created or appended to, and the offsets of its record's length word and data end, so a run
-// contiguous with the last append extends that record while it is still the log's last op.
-var lastText: i32 = -1;
-var lastTextLenAt: i32 = -1;
-var lastTextEnd: i32 = 0;
-
 // ---------------------------------------------------------------------------------------------------------------
 // The mirror
 
-function node(id: i32): i32 {
-  return regBase(R_NODE) + id * NODE_SIZE;
-}
 
-function parentOf(id: i32): i32 {
-  return getI32(node(id) + N_PARENT);
-}
 
-function kindOf(id: i32): i32 {
-  return getI32(node(id) + N_KIND);
-}
 
-function qOf(id: i32): i32 {
-  return getI32(node(id) + N_Q);
-}
 
-function catOf(id: i32): i32 {
-  return getI32(node(id) + N_CAT);
-}
 
-function newNode(kind: i32, q: i32, cat: i32): i32 {
-  let id = nodeCount;
-  nodeCount = nodeCount + 1;
-  let n = regPush(R_NODE, NODE_SIZE);
-  setI32(n + N_PARENT, -1);
-  setI32(n + N_FIRST, -1);
-  setI32(n + N_LAST, -1);
-  setI32(n + N_PREV, -1);
-  setI32(n + N_NEXT, -1);
-  setI32(n + N_KIND, kind);
-  setI32(n + N_Q, q);
-  setI32(n + N_CAT, cat);
-  setI32(n + N_NAME, 0);
-  setI32(n + N_NLEN, 0);
-  setI32(n + N_ATTR, 0);
-  setI32(n + N_NATTR, 0);
-  setI32(n + N_AUX, -1);
-  return id;
-}
 
-// Links child (detached) into parent before ref (-1: as the last child).
-function link(child: i32, parent: i32, ref: i32): void {
-  let c = node(child);
-  let p = node(parent);
-  setI32(c + N_PARENT, parent);
-  setI32(c + N_NEXT, ref);
-  if (ref < 0) {
-    let last = getI32(p + N_LAST);
-    setI32(c + N_PREV, last);
-    if (last < 0) setI32(p + N_FIRST, child);
-    else setI32(node(last) + N_NEXT, child);
-    setI32(p + N_LAST, child);
-  } else {
-    let r = node(ref);
-    let prev = getI32(r + N_PREV);
-    setI32(c + N_PREV, prev);
-    setI32(r + N_PREV, child);
-    if (prev < 0) setI32(p + N_FIRST, child);
-    else setI32(node(prev) + N_NEXT, child);
-  }
-}
 
-function unlink(child: i32): void {
-  let c = node(child);
-  let parent = getI32(c + N_PARENT);
-  let prev = getI32(c + N_PREV);
-  let next = getI32(c + N_NEXT);
-  if (prev < 0) setI32(node(parent) + N_FIRST, next);
-  else setI32(node(prev) + N_NEXT, next);
-  if (next < 0) setI32(node(parent) + N_LAST, prev);
-  else setI32(node(next) + N_PREV, prev);
-  setI32(c + N_PARENT, -1);
-  setI32(c + N_PREV, -1);
-  setI32(c + N_NEXT, -1);
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The op log
 
-function op(words: i32): i32 {
-  lastNew = -1;
-  lastText = -1;
-  return regPush(R_OUT, words * 4);
-}
 
-function logOff(p: i32): i32 {
-  return p - regBase(R_OUT);
-}
 
-// Records a creating op of words words (first word kind, second the parent, -1 until inserted) for node id.
-function createOp(kind: i32, words: i32, id: i32): i32 {
-  let p = op(words);
-  setI32(p, kind);
-  setI32(p + 4, -1);
-  lastNew = id;
-  lastNewParentAt = logOff(p + 4);
-  return p;
-}
 
-// Inserts the detached node child into parent before ref (-1: append), folding an append of the node just created
-// into its creating op.
-function insertAt(child: i32, parent: i32, ref: i32): void {
-  if (ref < 0 && lastNew == child) {
-    setI32(regBase(R_OUT) + lastNewParentAt, parent);
-    lastNew = -1;
-  } else {
-    let p = op(4);
-    setI32(p, OP_INSERT);
-    setI32(p + 4, parent);
-    setI32(p + 8, child);
-    setI32(p + 12, ref);
-  }
-  link(child, parent, ref);
-}
 
-function removeNode(child: i32): void {
-  let p = op(2);
-  setI32(p, OP_REMOVE);
-  setI32(p + 4, child);
-  unlink(child);
-}
 
-function moveChildren(from: i32, to: i32): void {
-  let p = op(3);
-  setI32(p, OP_MOVE_CHILDREN);
-  setI32(p + 4, from);
-  setI32(p + 8, to);
-  var c = getI32(node(from) + N_FIRST);
-  while (c >= 0) {
-    let next = getI32(node(c) + N_NEXT);
-    unlink(c);
-    link(c, to, -1);
-    c = next;
-  }
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The stack of open elements, the list of active formatting elements, the stack of template insertion modes
@@ -521,23 +342,7 @@ function closePInButtonScope(): void {
 // ---------------------------------------------------------------------------------------------------------------
 // Strings
 
-function lowerByte(c: i32): i32 {
-  if (c >= 65 && c <= 90) return c | 32;
-  return c;
-}
 
-// Whether the n bytes at p equal (or with prefix, start with) the length-prefixed lowercased string at s, ignoring
-// ASCII case.
-function matchCI(p: i32, n: i32, s: i32, prefix: boolean): boolean {
-  let m = getU8(s);
-  if (n < m || (!prefix && n != m)) return false;
-  var i = 0;
-  while (i < m) {
-    if (lowerByte(getU8(p + i)) != getU8(s + 1 + i)) return false;
-    i = i + 1;
-  }
-  return true;
-}
 
 function matchAny(p: i32, n: i32, list: i32, prefix: boolean): boolean {
   var s = list;
@@ -548,110 +353,19 @@ function matchAny(p: i32, n: i32, list: i32, prefix: boolean): boolean {
   return false;
 }
 
-function sameBytes(a: i32, b: i32, n: i32): boolean {
-  var i = 0;
-  while (i < n) {
-    if (getU8(a + i) != getU8(b + i)) return false;
-    i = i + 1;
-  }
-  return true;
-}
 
-// The current tag's attribute record with atom a, or 0.
-function tokenAttr(a: i32): i32 {
-  var r = regBase(R_ATTR);
-  var i = getI32(T_ATTR_COUNT);
-  while (i > 0) {
-    if (getI32(r) == a) return r;
-    r = r + 20;
-    i = i - 1;
-  }
-  return 0;
-}
 
-function tokenAttrIs(a: i32, value: i32): boolean {
-  let r = tokenAttr(a);
-  return r != 0 && matchCI(inBase + getI32(r + 12), getI32(r + 16), value, false);
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Creating and inserting nodes
 
-function elementCat(ns: i32, atom: i32, htmlIp: boolean): i32 {
-  let c = atomCat(atom);
-  if (ns == NS_HTML) return c & HTML_CAT_MASK;
-  var r = 0;
-  if (ns == NS_MATHML) {
-    if ((c & K_MATHML_SPECIAL) != 0) r = K_SPECIAL | K_SCOPE;
-    if ((c & K_MATHML_TEXT_IP) != 0) r = r | C_TEXT_IP;
-    if (atom == A_ANNOTATION_XML && htmlIp) r = r | C_HTML_IP;
-  } else if ((c & K_SVG_SPECIAL) != 0) {
-    r = K_SPECIAL | K_SCOPE | C_HTML_IP;
-  }
-  return r;
-}
 
-// Writes the current tag's attributes as op-log attribute records at p, adjusted for an element in namespace ns.
-function tokenAttrs(p: i32, n: i32, ns: i32): void {
-  memMove(p, regBase(R_ATTR), n * 20);
-  if (ns == NS_HTML) return;
-  var r = p;
-  var i = 0;
-  while (i < n) {
-    let a = getI32(r);
-    let f = atomFlags(a);
-    if ((ns == NS_SVG && (f & AF_SVG_ATTR_ADJ) != 0) || (ns == NS_MATHML && (f & AF_MATHML_ATTR_ADJ) != 0)) {
-      setI32(r, a + 1);
-    } else if ((f >> AF_NS_SHIFT) != 0) {
-      setI32(r, a | ((f >> AF_NS_SHIFT) << 16));
-    }
-    r = r + 20;
-    i = i + 1;
-  }
-}
 
-// Creates an element (detached) in namespace ns with atom (0 with the name at nameOff/nameLen) and the attributes of
-// src: SRC_TOKEN, SRC_NONE, or a node id to clone. Returns its id.
-function createElement(ns: i32, atom: i32, nameOff: i32, nameLen: i32, src: i32): i32 {
-  var n = 0;
-  if (src == SRC_TOKEN) n = getI32(T_ATTR_COUNT);
-  else if (src >= 0) n = getI32(node(src) + N_NATTR);
-  var htmlIp = false;
-  if (ns == NS_MATHML && atom == A_ANNOTATION_XML) {
-    htmlIp = tokenAttrIs(A_ENCODING, L_TEXT_HTML) || tokenAttrIs(A_ENCODING, L_XHTML);
-  }
-  let id = newNode(NK_ELEMENT, atom | (ns << 16), elementCat(ns, atom, htmlIp));
-  let p = createOp(OP_ELEMENT | (ns << 8), 6 + n * ATTR_WORDS, id);
-  setI32(p + 8, atom);
-  setI32(p + 12, nameOff);
-  setI32(p + 16, nameLen);
-  setI32(p + 20, n);
-  if (src == SRC_TOKEN) tokenAttrs(p + 24, n, ns);
-  else if (src >= 0) memMove(p + 24, regBase(R_OUT) + getI32(node(src) + N_ATTR), n * 20);
-  let e = node(id);
-  setI32(e + N_NAME, nameOff);
-  setI32(e + N_NLEN, nameLen);
-  setI32(e + N_ATTR, logOff(p + 24));
-  setI32(e + N_NATTR, n);
-  if (atom == A_TEMPLATE && ns == NS_HTML) {
-    let content = newNode(NK_FRAGMENT, -1, 0);
-    let c = op(2);
-    setI32(c, OP_CONTENT);
-    setI32(c + 4, id);
-    setI32(node(id) + N_AUX, content);
-    lastNew = id;
-  }
-  return id;
-}
 
 function createForToken(ns: i32, atom: i32): i32 {
   return createElement(ns, atom, getI32(T_NAME_OFF), getI32(T_NAME_LEN), SRC_TOKEN);
 }
 
-function cloneElement(src: i32): i32 {
-  let s = node(src);
-  return createElement(NS_HTML, getI32(s + N_Q) & 0xffff, getI32(s + N_NAME), getI32(s + N_NLEN), src);
-}
 
 // The appropriate place for inserting a node (override -1: the current node), in locParent and locRef.
 var locParent: i32 = 0;
@@ -689,14 +403,6 @@ function place(override: i32): void {
   locParent = target;
 }
 
-function documentHasElement(): boolean {
-  var c = getI32(node(0) + N_FIRST);
-  while (c >= 0) {
-    if (kindOf(c) == NK_ELEMENT) return true;
-    c = getI32(node(c) + N_NEXT);
-  }
-  return false;
-}
 
 // Inserts the new element el at the place last computed, unless that place is a document that has an element.
 function insertElementAtPlace(el: i32): void {
@@ -730,34 +436,7 @@ function insertCharsAt(off: i32, len: i32): void {
   if (len <= 0) return;
   place(-1);
   if (kindOf(locParent) == NK_DOCUMENT) return;
-  var prev = -1;
-  if (locRef < 0) prev = getI32(node(locParent) + N_LAST);
-  else prev = getI32(node(locRef) + N_PREV);
-  if (prev >= 0 && kindOf(prev) == NK_TEXT) {
-    if (lastText == prev && lastTextEnd == off && lastTextLenAt + 4 == regLen(R_OUT)) {
-      let l = regBase(R_OUT) + lastTextLenAt;
-      setI32(l, getI32(l) + len);
-    } else {
-      let p = op(4);
-      setI32(p, OP_APPEND_TEXT);
-      setI32(p + 4, prev);
-      setI32(p + 8, off);
-      setI32(p + 12, len);
-      lastText = prev;
-      lastTextLenAt = logOff(p + 12);
-    }
-    lastTextEnd = off + len;
-    return;
-  }
-  let t = newNode(NK_TEXT, -1, 0);
-  let p = createOp(OP_TEXT, 4, t);
-  setI32(p + 8, off);
-  setI32(p + 12, len);
-  let at = logOff(p + 12);
-  insertAt(t, locParent, locRef);
-  lastText = t;
-  lastTextLenAt = at;
-  lastTextEnd = off + len;
+  insertText(locParent, locRef, off, len);
 }
 
 // Inserts the current comment or processing instruction token (kind OP_COMMENT or OP_PI) into parent (-1: the
@@ -769,113 +448,17 @@ function insertMarkup(kind: i32, parent: i32): void {
     locParent = parent;
     locRef = -1;
   }
-  let id = newNode(NK_OTHER, -1, 0);
-  if (kind == OP_COMMENT) {
-    let p = createOp(OP_COMMENT, 4, id);
-    setI32(p + 8, getI32(T_DATA_OFF));
-    setI32(p + 12, getI32(T_DATA_LEN));
-  } else {
-    let p = createOp(OP_PI, 6, id);
-    setI32(p + 8, getI32(T_TARGET_OFF));
-    setI32(p + 12, getI32(T_TARGET_LEN));
-    setI32(p + 16, getI32(T_DATA_OFF));
-    setI32(p + 20, getI32(T_DATA_LEN));
-  }
-  insertAt(id, locParent, locRef);
+  insertAt(createMarkup(kind), locParent, locRef);
 }
 
-function addAttrsFromToken(el: i32): void {
-  let n = getI32(T_ATTR_COUNT);
-  if (n == 0 || el == 0) return;
-  let e = node(el);
-  let prevAdd = getI32(e + N_AUX);
-  let p = op(4 + n * ATTR_WORDS);
-  setI32(p, OP_ADD_ATTRS);
-  setI32(p + 4, el);
-  setI32(p + 8, prevAdd);
-  var w = p + 16;
-  var kept = 0;
-  var r = regBase(R_ATTR);
-  var i = 0;
-  while (i < n) {
-    if (!hasAttr(el, r)) {
-      memMove(w, r, 20);
-      w = w + 20;
-      kept = kept + 1;
-    }
-    r = r + 20;
-    i = i + 1;
-  }
-  if (kept == 0) {
-    regSetLen(R_OUT, logOff(p));
-    return;
-  }
-  setI32(p + 12, kept);
-  regSetLen(R_OUT, logOff(w));
-  setI32(node(el) + N_AUX, logOff(p));
-}
 
-function attrNameEq(a: i32, b: i32): boolean {
-  let x = getI32(a);
-  if (x != getI32(b)) return false;
-  if (x != 0) return true;
-  return getI32(a + 8) == getI32(b + 8) && sameBytes(inBase + getI32(a + 4), inBase + getI32(b + 4), getI32(a + 8));
-}
 
-function attrValueEq(a: i32, b: i32): boolean {
-  return getI32(a + 16) == getI32(b + 16) &&
-    sameBytes(inBase + getI32(a + 12), inBase + getI32(b + 12), getI32(a + 16));
-}
 
-function listHas(list: i32, n: i32, r: i32): boolean {
-  var a = list;
-  var i = 0;
-  while (i < n) {
-    if (attrNameEq(a, r)) return true;
-    a = a + 20;
-    i = i + 1;
-  }
-  return false;
-}
 
-// Whether element el has an attribute named like the record at r, counting attributes added to it since.
-function hasAttr(el: i32, r: i32): boolean {
-  let e = node(el);
-  if (listHas(regBase(R_OUT) + getI32(e + N_ATTR), getI32(e + N_NATTR), r)) return true;
-  var add = getI32(e + N_AUX);
-  while (add >= 0) {
-    let p = regBase(R_OUT) + add;
-    if (listHas(p + 16, getI32(p + 12), r)) return true;
-    add = getI32(p + 8);
-  }
-  return false;
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The list of active formatting elements
 
-function sameAttrs(a: i32, b: i32): boolean {
-  let x = node(a);
-  let y = node(b);
-  let n = getI32(x + N_NATTR);
-  if (n != getI32(y + N_NATTR)) return false;
-  let pa = regBase(R_OUT) + getI32(x + N_ATTR);
-  let pb = regBase(R_OUT) + getI32(y + N_ATTR);
-  var i = 0;
-  while (i < n) {
-    let ra = pa + i * 20;
-    var j = 0;
-    var found = false;
-    while (j < n && !found) {
-      let rb = pb + j * 20;
-      if (attrNameEq(ra, rb) && attrValueEq(ra, rb)) found = true;
-      j = j + 1;
-    }
-    if (!found) return false;
-    i = i + 1;
-  }
-  return true;
-}
 
 function pushFormatting(el: i32): void {
   let q = qOf(el);
@@ -1307,38 +890,14 @@ function quirksMode(): i32 {
 
 function setQuirks(m: i32): void {
   quirks = m;
-  if (m == QUIRKS_NONE) return;
-  let p = op(2);
-  setI32(p, OP_QUIRKS);
-  setI32(p + 4, m);
+  if (m != QUIRKS_NONE) quirksRecord(m);
 }
 
 function doctype(): void {
-  let id = newNode(NK_OTHER, 0, 0);
-  let p = createOp(OP_DOCTYPE, 8, id);
-  setI32(p + 8, getI32(T_NAME_OFF));
-  setI32(p + 12, getI32(T_NAME_LEN));
-  setI32(p + 16, getI32(T_PUBLIC_OFF));
-  setI32(p + 20, getI32(T_PUBLIC_LEN));
-  setI32(p + 24, getI32(T_SYSTEM_OFF));
-  setI32(p + 28, getI32(T_SYSTEM_LEN));
+  let id = createDoctype();
   if (!documentHasElement() && !documentHasDoctype()) insertAt(id, 0, -1);
   setQuirks(quirksMode());
   mode = M_BEFORE_HTML;
-}
-
-function documentHasDoctype(): boolean {
-  var c = getI32(node(0) + N_FIRST);
-  while (c >= 0) {
-    if (kindOf(c) == NK_OTHER && isDoctype(c)) return true;
-    c = getI32(node(c) + N_NEXT);
-  }
-  return false;
-}
-
-// A doctype is the only NK_OTHER node with N_Q 0.
-function isDoctype(id: i32): boolean {
-  return qOf(id) == 0;
 }
 
 function initialAnythingElse(): void {
@@ -2471,7 +2030,7 @@ export function treeInitialState(): i32 {
 }
 
 export function treeBegin(): void {
-  nodeCount = 0;
+  oplogBegin();
   templates = 0;
   headPtr = -1;
   formPtr = -1;
@@ -2479,8 +2038,6 @@ export function treeBegin(): void {
   foster = false;
   skipLF = false;
   pendNonWs = false;
-  lastNew = -1;
-  lastText = -1;
   scripting = (cfgFlags & F_SCRIPTING) != 0;
   fragment = cfgContext != 0;
   quirks = QUIRKS_NONE;
@@ -2587,5 +2144,5 @@ export function treeCdataAllowed(): i32 {
 }
 
 export function treeNodeCount(): i32 {
-  return nodeCount;
+  return nodeTotal();
 }
