@@ -713,11 +713,28 @@ function sAttrName(p: i32): i32 {
   tail return sAfterAttrName(q);
 }
 
+// Past this many attributes, a tag finds duplicates through the names table instead of comparing every pair.
+let ATTR_SCAN_MAX: i32 = 8;
+// Marks the names of the current tag's attributes in the names table.
+var attrStamp: i32 = 0;
+
 // Leaving the attribute name state: a name already on the tag is a duplicate, whose value is then dropped.
 function attrNameDone(q: i32): void {
   let atom = atomAt(bs, bl);
   let n = getI32(T_ATTR_COUNT);
-  if (duplicateAttr(atom, n)) {
+  var a = regBase(R_ATTR);
+  var i = 0;
+  var dup = false;
+  if (n < ATTR_SCAN_MAX) {
+    while (i < n && !dup) {
+      dup = getI32(a) == atom && (atom != 0 || sameBytes(a));
+      a = a + ATTR_SIZE;
+      i = i + 1;
+    }
+  } else {
+    dup = duplicateName(n);
+  }
+  if (dup) {
     error(E_DUPLICATE_ATTRIBUTE, q);
     attr = 0;
     bBegin();
@@ -733,23 +750,8 @@ function attrNameDone(q: i32): void {
   bBegin();
 }
 
-// Past this many attributes, a tag finds duplicates through the names table instead of comparing every pair.
-let ATTR_SCAN_MAX: i32 = 8;
-// Marks the names of the current tag's attributes in the names table.
-var attrStamp: i32 = 0;
-
-// Whether the builder's name (atom: its atom) is among the n attributes already on the tag.
-function duplicateAttr(atom: i32, n: i32): boolean {
-  if (n < ATTR_SCAN_MAX) {
-    var a = regBase(R_ATTR);
-    var i = 0;
-    while (i < n) {
-      if (getI32(a) == atom && (atom != 0 || sameBytes(a))) return true;
-      a = a + ATTR_SIZE;
-      i = i + 1;
-    }
-    return false;
-  }
+// Whether the builder's name is among the n attributes already on the tag, n >= ATTR_SCAN_MAX.
+function duplicateName(n: i32): boolean {
   if (n == ATTR_SCAN_MAX) {
     attrStamp = attrStamp + 1;
     var i = 0;
