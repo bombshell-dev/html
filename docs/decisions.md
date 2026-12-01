@@ -251,7 +251,7 @@ ms for the counting sink.
   tree case and the corpus take the bulk path.
 - **Engine: the arena follows the input, not its capacity** (`engine/token.zena`, `layout` and `fffdOff`). It sat
   after the high-water capacity, which `parse()` sets to 3 bytes per character, so the text a host copies held
-  megabytes of stale slack and could not be decoded whole. The copy shrinks from about 3x the input to 1.05-1.3x, and
+  megabytes of stale slack and could not be decoded whole. The copy shrinks from about 3x the input to 1.0-1.1x, and
   a small parse after a large one no longer copies the large one's slack.
 - **Engine: zero the gap between the input and the arena.** Stale bytes there broke the fatal decode. At most 31
   bytes per parse.
