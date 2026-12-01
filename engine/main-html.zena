@@ -1,7 +1,10 @@
 // The shipping engine's ABI (wit/html.wit): the tokenizer over tree construction, writing an op log
 // (docs/op-log.md).
 import { tokenize, arenaEnd } from './tokenizer.zena';
-import { inbuf as inbufImpl, inputFits, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT } from './token.zena';
+import {
+  inbuf as inbufImpl, inputFits, setLogLimit, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT,
+} from './token.zena';
+import { setNodeLimit } from './oplog.zena';
 import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
 import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
 import { routeFast } from './sink-tree.zena';
@@ -23,11 +26,14 @@ export function seed(a: i32, b: i32, c: i32, d: i32): void {
 
 // Parses len bytes of UTF-8 at inbuf's address: a document when context is 0, otherwise a fragment in the context
 // element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena, and F_FULL in
-// engine/fast.zena to skip the fast path. Returns 0, or ST_* in engine/token.zena when the parse could not finish.
-export function parse(len: i32, context: i32, flags: i32): i32 {
+// engine/fast.zena to skip the fast path. maxNodes and maxLog are the host's budget (0: none). Returns 0, or ST_* in
+// engine/token.zena when the parse could not finish.
+export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog: i32): i32 {
   // A parse that failed may have stopped while routed to the fast path.
   routeFast(false);
   if (!inputFits(len)) return ST_INPUT;
+  setNodeLimit(maxNodes);
+  setLogLimit(maxLog);
   return guard(len, context, flags);
 }
 

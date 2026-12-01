@@ -51,6 +51,8 @@ export let R_AIDX: i32 = 11;
 export let R_OUT: i32 = 12;
 
 export var inBase: i32 = 0;
+// The most bytes the op log (R_OUT) may hold: the host's log budget, or MEM_LIMIT for none.
+var logLimit: i32 = 0x7fff0000;
 var inCap: i32 = 0;
 // The length of the input the arena follows.
 var inLen: i32 = 0;
@@ -115,6 +117,7 @@ function grow(r: i32, n: i32): void {
   let a = REG + r * 16;
   let len = getI32(a + 8);
   if (n < 0 || n > MEM_LIMIT - len) fail(ST_MEMORY);
+  if (r == R_OUT && n > logLimit - len) fail(ST_LOG);
   let need = (len + n + 15) & -16;
   let cap = getI32(a + 4);
   let last = REG + R_OUT * 16;
@@ -123,6 +126,7 @@ function grow(r: i32, n: i32): void {
   // Double, or take only what is needed when doubling would not fit.
   var ncap = need;
   if (cap > need - cap && cap <= room) ncap = cap * 2;
+  if (r == R_OUT && ncap > logLimit) ncap = logLimit;
   let delta = ncap - cap;
   if (delta > room) fail(ST_MEMORY);
   ensureMemory(liveEnd + delta + 32);
@@ -134,6 +138,13 @@ function grow(r: i32, n: i32): void {
     setI32(REG + k * 16, getI32(REG + k * 16) + delta);
     k = k + 1;
   }
+}
+
+// Ends the parse with ST_LOG once the op log would pass max bytes; 0 means no limit. layout trims the log's capacity to
+// the limit, so a push past it reaches grow, which checks.
+export function setLogLimit(max: i32): void {
+  if (max <= 0 || max > MEM_LIMIT) logLimit = MEM_LIMIT;
+  else logLimit = max;
 }
 
 // The address the host writes cap bytes of input to. The input keeps 16 bytes of slack for SIMD reads past its end.
@@ -188,7 +199,11 @@ export function layout(len: i32): i32 {
   while (r <= R_OUT) {
     setI32(REG + r * 16, at);
     setI32(REG + r * 16 + 8, 0);
-    let cap = getI32(REG + r * 16 + 4);
+    var cap = getI32(REG + r * 16 + 4);
+    if (r == R_OUT && cap > logLimit) {
+      cap = logLimit;
+      setI32(REG + r * 16 + 4, cap);
+    }
     if (cap > MEM_LIMIT - 32 - at) fail(ST_MEMORY);
     at = at + cap;
     r = r + 1;

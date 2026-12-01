@@ -19,10 +19,16 @@ world html {
   /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks),
   /// bit 7 skip the fragment fast path.
   ///
+  /// `max-nodes` and `max-log` are an optional budget, 0 for none: the most nodes the log may create besides node 0,
+  /// and the most bytes the log may hold (a record counts at its largest, before an Add attributes record drops the
+  /// names the element already has). The spec makes some input build a tree quadratic in its size, so a host that
+  /// parses untrusted input sets them. A parse that stays within them gives the same log as one without them.
+  ///
   /// Returns a status. 0: the log is complete. 1: memory ran out (`memory.grow` failed, or the parse needed memory
-  /// past 2 GiB). 4: `len` is more than the last `inbuf` call reserved. After a nonzero status the log and node count
-  /// describe a partial parse and must be discarded; the next parse starts clean. No input makes the engine trap.
-  export parse: func(len: u32, context: s32, %flags: u32) -> s32;
+  /// past 2 GiB). 2: the parse would create more than `max-nodes` nodes. 3: the log would pass `max-log` bytes.
+  /// 4: `len` is more than the last `inbuf` call reserved. After a nonzero status the log and node count describe a
+  /// partial parse and must be discarded; the next parse starts clean. No input makes the engine trap.
+  export parse: func(len: u32, context: s32, %flags: u32, max-nodes: u32, max-log: u32) -> s32;
   /// How the last parse used the fragment fast path: 0 not tried, 1 it built the log, 2-7 the reason it handed the
   /// input to the full builder (FAST_BAIL_* in engine/fast.zena). The log is the same either way.
   export fast-result: func() -> u32;

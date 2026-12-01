@@ -3,7 +3,7 @@ import { wasmBytes } from './wasm.ts';
 interface Exports {
 	memory: WebAssembly.Memory;
 	inbuf(cap: number): number;
-	parse(len: number, context: number, flags: number): number;
+	parse(len: number, context: number, flags: number, maxNodes: number, maxLog: number): number;
 	log(): number;
 	logLen(): number;
 	nodeCount(): number;
@@ -58,6 +58,19 @@ export interface ParseOptions {
 	 * forces the full tree builder, for testing. Defaults to on.
 	 */
 	fastPath?: boolean;
+	/**
+	 * Stops a parse that builds more than this, with a LimitError. Unlimited by default. The spec makes some input
+	 * build a tree quadratic in its size (`<p><i id=N>x</p>` repeated n times builds about n²/2 elements), so a host
+	 * parsing untrusted input sets these. A parse that stays within them gives the same log as an unlimited one.
+	 */
+	limits?: ParseLimits;
+}
+
+export interface ParseLimits {
+	/** The most nodes the log may create, not counting the root. */
+	nodes?: number;
+	/** The most bytes the op log may hold. */
+	logBytes?: number;
 }
 
 /** The engine's output: an op log (docs/op-log.md) and the UTF-8 bytes its strings point into. */
@@ -161,6 +174,17 @@ export class ResourceError extends Error {
 	}
 }
 
+/** A parse built more than `ParseOptions.limits` allows. */
+export class LimitError extends Error {
+	readonly limit: keyof ParseLimits;
+	readonly max: number;
+	constructor(limit: keyof ParseLimits, max: number) {
+		super(`parse exceeded its limit of ${max} ${limit === 'nodes' ? 'nodes' : 'log bytes'}`);
+		this.limit = limit;
+		this.max = max;
+	}
+}
+
 // parse()'s statuses (wit/html.wit).
 const Status = { ok: 0, memory: 1, nodes: 2, log: 3, input: 4 } as const;
 const MAX_I32 = 0x7fffffff;
@@ -235,6 +259,15 @@ export function parseBytes(html: Uint8Array, options: ParseOptions = {}): OpLog 
 	return run(html.length, options);
 }
 
+// A limit as the engine takes it: 0 for none.
+function limit(max: number | undefined): number {
+	if (max === undefined) return 0;
+	if (!Number.isInteger(max) || max < 1 || max > MAX_I32) {
+		throw new RangeError(`a parse limit must be an integer from 1 to ${MAX_I32}, not ${max}`);
+	}
+	return max;
+}
+
 // The input buffer's address for cap bytes. The engine returns 0 when it cannot hold them.
 function reserve(x: Exports, cap: number): number {
 	const base = cap > MAX_I32 ? 0 : x.inbuf(cap);
@@ -251,7 +284,11 @@ function run(len: number, options: ParseOptions): OpLog {
 	if (options.context !== undefined) [context, flags] = contextArgs(x, options.context);
 	if (options.scripting) flags |= FLAG.scripting;
 	if (options.fastPath === false) flags |= FLAG.full;
-	const status = x.parse(len, context, flags);
+	const nodes = limit(options.limits?.nodes);
+	const logBytes = limit(options.limits?.logBytes);
+	const status = x.parse(len, context, flags, nodes, logBytes);
+	if (status === Status.nodes) throw new LimitError('nodes', nodes);
+	if (status === Status.log) throw new LimitError('logBytes', logBytes);
 	if (status === Status.memory) throw new ResourceError('memory');
 	if (status !== Status.ok) throw new ResourceError('input');
 	const log = x.log();
