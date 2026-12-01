@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { parse as parse5 } from 'parse5';
 import { parse, replay } from '../src/index.ts';
-import { PlainSink } from '../test/dom.ts';
+import { createNode, PlainSink, type Node } from '../test/dom.ts';
 
 interface Engine {
 	memory: WebAssembly.Memory;
@@ -23,6 +23,22 @@ const total = bytes.reduce((n, b) => n + b.length, 0);
 const engine = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasmPath)), {})
 	.exports as unknown as Engine;
 
+const logs = strings.map((s) => parse(s, { scripting: true }));
+class CountSink extends PlainSink {
+	override createElement(): Node {
+		return nil;
+	}
+	override createText(): Node {
+		return nil;
+	}
+	override createComment(): Node {
+		return nil;
+	}
+	override insert(): void {}
+	override appendText(): void {}
+}
+const nil = createNode('text');
+
 let logBytes = 0;
 const engines: Record<string, () => void> = {
 	'html.wasm, UTF-8 in, op log out': () => {
@@ -39,6 +55,12 @@ const engines: Record<string, () => void> = {
 	},
 	'parse() + replay to plain objects': () => {
 		for (const s of strings) replay(parse(s, { scripting: true }), new PlainSink());
+	},
+	'replay() only, plain objects': () => {
+		for (const l of logs) replay(l, new PlainSink());
+	},
+	'replay() only, counting sink': () => {
+		for (const l of logs) replay(l, new CountSink());
 	},
 	'parse5 parse()': () => {
 		for (const s of strings) parse5(s);
