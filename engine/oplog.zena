@@ -10,7 +10,7 @@ import {
   K_MATHML_TEXT_IP, K_SVG_SPECIAL, A_ANNOTATION_XML, A_ENCODING, A_TEMPLATE,
 } from './atoms.zena';
 import { L_TEXT_HTML, L_XHTML } from './treedata.zena';
-import { nameIntern, nameFind, nameRec, NR_MARK, NR_AUX } from './names.zena';
+import { nameIntern, nameFind, nameRec, NR_MARK, NR_AUX, NR_ON } from './names.zena';
 
 @external("rt", "rt_move")
 declare function memMove(dst: i32, src: i32, len: i32): void;
@@ -84,10 +84,15 @@ var lastNewParentAt: i32 = -1;
 var lastText: i32 = -1;
 var lastTextLenAt: i32 = -1;
 var lastTextEnd: i32 = 0;
+// The html and body elements whose attribute names are marked in the names table's NR_ON fields.
+var attrsOn0: i32 = -1;
+var attrsOn1: i32 = -1;
 
 // Empties the mirror; the caller creates node 0 next. (token.zena's layout empties the log.)
 export function oplogBegin(): void {
   nodeCount = 0;
+  attrsOn0 = -1;
+  attrsOn1 = -1;
   lastNew = -1;
   lastText = -1;
 }
@@ -347,11 +352,50 @@ export function cloneElement(src: i32): i32 {
   return createElement(NS_HTML, getI32(s + N_Q) & 0xffff, getI32(s + N_NAME), getI32(s + N_NLEN), src);
 }
 
+// The NR_ON field marking el's attribute names, marking them first if el is new.
+function attrsOn(el: i32): i32 {
+  if (attrsOn0 == el) return NR_ON;
+  if (attrsOn1 == el) return NR_ON + 4;
+  var f = NR_ON + 4;
+  if (attrsOn0 < 0) {
+    attrsOn0 = el;
+    f = NR_ON;
+  } else {
+    attrsOn1 = el;
+  }
+  let e = node(el);
+  markNames(getI32(e + N_ATTR), getI32(e + N_NATTR), f, el);
+  var add = getI32(e + N_AUX);
+  while (add >= 0) {
+    let p = regBase(R_OUT) + add;
+    markNames(add + 16, getI32(p + 12), f, el);
+    add = getI32(regBase(R_OUT) + add + 8);
+  }
+  return f;
+}
+
+// Marks the names of the n attribute records at offset off in R_OUT as el's in NR_ON field f.
+function markNames(off: i32, n: i32, f: i32, el: i32): void {
+  var i = 0;
+  while (i < n) {
+    let r = regBase(R_OUT) + off + i * 20;
+    setI32(nameRec(nameIntern(getI32(r + 4), getI32(r + 8))) + f, el);
+    i = i + 1;
+  }
+}
+
+// Adds the current tag's attributes that html or body element el lacks to it.
 export function addAttrsFromToken(el: i32): void {
   let n = getI32(T_ATTR_COUNT);
   if (n == 0 || el == 0) return;
-  let e = node(el);
-  let prevAdd = getI32(e + N_AUX);
+  let f = attrsOn(el);
+  var i = 0;
+  while (i < n) {
+    let r = regBase(R_ATTR) + i * 20;
+    nameIntern(getI32(r + 4), getI32(r + 8));
+    i = i + 1;
+  }
+  let prevAdd = getI32(node(el) + N_AUX);
   let p = op(4 + n * ATTR_WORDS);
   setI32(p, OP_ADD_ATTRS);
   setI32(p + 4, el);
@@ -359,9 +403,11 @@ export function addAttrsFromToken(el: i32): void {
   var w = p + 16;
   var kept = 0;
   var r = regBase(R_ATTR);
-  var i = 0;
+  i = 0;
   while (i < n) {
-    if (!hasAttr(el, r)) {
+    let k = nameRec(nameFind(inBase + getI32(r + 4), getI32(r + 8))) + f;
+    if (getI32(k) != el) {
+      setI32(k, el);
       memMove(w, r, 20);
       w = w + 20;
       kept = kept + 1;
@@ -388,30 +434,6 @@ export function attrNameEq(a: i32, b: i32): boolean {
 export function attrValueEq(a: i32, b: i32): boolean {
   return getI32(a + 16) == getI32(b + 16) &&
     sameBytes(inBase + getI32(a + 12), inBase + getI32(b + 12), getI32(a + 16));
-}
-
-export function listHas(list: i32, n: i32, r: i32): boolean {
-  var a = list;
-  var i = 0;
-  while (i < n) {
-    if (attrNameEq(a, r)) return true;
-    a = a + 20;
-    i = i + 1;
-  }
-  return false;
-}
-
-// Whether element el has an attribute named like the record at r, counting attributes added to it since.
-export function hasAttr(el: i32, r: i32): boolean {
-  let e = node(el);
-  if (listHas(regBase(R_OUT) + getI32(e + N_ATTR), getI32(e + N_NATTR), r)) return true;
-  var add = getI32(e + N_AUX);
-  while (add >= 0) {
-    let p = regBase(R_OUT) + add;
-    if (listHas(p + 16, getI32(p + 12), r)) return true;
-    add = getI32(p + 8);
-  }
-  return false;
 }
 
 var attrMark: i32 = 0;

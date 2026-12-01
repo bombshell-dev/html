@@ -4,12 +4,11 @@
 // are emptied by token.zena's layout, which makes the table empty for the next parse.
 //
 // The hash is fixed (FNV-1a), so input crafted to collide degrades lookups to linear probing.
-import { getU8, getI32, setI32 } from './mem.zena';
+import { getU8, getI32, setI32, divU } from './mem.zena';
 import { regPush, regBase, regLen, regSetLen, inBase, R_NREC, R_NIDX } from './token.zena';
 
 // A record: the name's offset from inBase and length, its hash, and fields its users own.
-// NR_SIZE is 32: callers shift by 5.
-let NR_SIZE: i32 = 32;
+let NR_SIZE: i32 = 40;
 let NR_OFF: i32 = 0;
 let NR_LEN: i32 = 4;
 let NR_HASH: i32 = 8;
@@ -20,6 +19,8 @@ export let NR_TAG: i32 = 20;
 // Tree construction's marks.
 export let NR_MARK: i32 = 24;
 export let NR_AUX: i32 = 28;
+// The html and body elements carrying an attribute with this name (engine/oplog.zena), as node ids.
+export let NR_ON: i32 = 32;
 
 export function nameRec(r: i32): i32 {
   return regBase(R_NREC) + r * NR_SIZE;
@@ -75,7 +76,7 @@ function rebuild(slots: i32): void {
     i = i + 1;
   }
   let mask = slots - 1;
-  let count = regLen(R_NREC) >> 5;
+  let count = divU(regLen(R_NREC), NR_SIZE);
   var r = 0;
   while (r < count) {
     var s = getI32(nameRec(r) + NR_HASH) & mask;
@@ -88,7 +89,7 @@ function rebuild(slots: i32): void {
 // The record of the n bytes at inBase + off, created if new.
 export function nameIntern(off: i32, n: i32): i32 {
   let slots = regLen(R_NIDX) >> 2;
-  let count = regLen(R_NREC) >> 5;
+  let count = divU(regLen(R_NREC), NR_SIZE);
   if ((count + 1) * 2 > slots) {
     var size = 64;
     while (size < (count + 1) * 4) size = size * 2;
@@ -108,6 +109,8 @@ export function nameIntern(off: i32, n: i32): i32 {
   setI32(e + NR_TAG, -1);
   setI32(e + NR_MARK, -1);
   setI32(e + NR_AUX, -1);
+  setI32(e + NR_ON, -1);
+  setI32(e + NR_ON + 4, -1);
   setI32(regBase(R_NIDX) + s * 4, count + 1);
   return count;
 }
