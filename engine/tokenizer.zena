@@ -1302,8 +1302,12 @@ function doctypeEof(p: i32): i32 {
 
 // p follows "<!DOCTYPE".
 function sDoctype(p: i32): i32 {
+  // A missing field's offset is 0, not the previous DOCTYPE's, so the log depends on this input alone.
+  setI32(T_NAME_OFF, 0);
   setI32(T_NAME_LEN, -1);
+  setI32(T_PUBLIC_OFF, 0);
   setI32(T_PUBLIC_LEN, -1);
+  setI32(T_SYSTEM_OFF, 0);
   setI32(T_SYSTEM_LEN, -1);
   setI32(T_FORCE_QUIRKS, 0);
   if (p >= end) tail return doctypeEof(p);
