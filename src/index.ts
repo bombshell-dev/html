@@ -290,14 +290,20 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 			const a = ops[r]!;
 			const id = a & 0xffff;
 			const name = id ? atomName(x, id) : str(ops[r + 1]!, ops[r + 2]!);
-			const namespace = ATTR_NS[a >>> 16] ?? null;
+			const value = str(ops[r + 3]!, ops[r + 4]!);
+			const ns = a >>> 16;
+			if (ns === 0) {
+				list.push({ name, namespace: null, prefix: null, localName: name, value });
+				continue;
+			}
+			const namespace = ATTR_NS[ns] ?? null;
 			const colon = namespace ? name.indexOf(':') : -1;
 			list.push({
 				name,
 				namespace,
 				prefix: colon < 0 ? null : name.slice(0, colon),
 				localName: colon < 0 ? name : name.slice(colon + 1),
-				value: str(ops[r + 3]!, ops[r + 4]!),
+				value,
 			});
 		}
 		return list;
