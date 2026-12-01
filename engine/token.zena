@@ -126,11 +126,18 @@ export function inbuf(cap: i32): i32 {
 }
 
 // Lays out the arena for len bytes of input right after the input, not after the input buffer's capacity, so the
-// text a host copies has no stale slack. Then lays out the regions and empties them. Returns the arena's address. No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The
-// arena starts with U+FFFD for sinks to point at (fffdOff).
+// text a host copies has no stale slack. Then lays out the regions and empties them. Returns the arena's address.
+// No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The arena starts with
+// U+FFFD for sinks to point at (fffdOff).
 export function layout(len: i32): i32 {
   inLen = len;
   let arena = (inBase + len + 16 + 15) & -16;
+  // Stale bytes between the input and the arena could be invalid UTF-8, and a host decodes the whole text at once.
+  var z = inBase + len;
+  while (z < arena + 4) {
+    setU8(z, 0);
+    z = z + 1;
+  }
   setU8(arena, 0xef);
   setU8(arena + 1, 0xbf);
   setU8(arena + 2, 0xbd);
