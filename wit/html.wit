@@ -1,0 +1,37 @@
+// The shipping engine (build/html.wasm) as documentation. The artifact is a core module with this i32 ABI, not a
+// component: every function takes and returns i32 (u32 below where the value is an address), its only other export
+// is its memory, and it has no imports. src/index.ts is the host side.
+package bomb-sh:html@0.0.0;
+
+world html {
+  /// The address to write up to `cap` bytes of UTF-8 input to. 16 bytes of slack follow it.
+  export inbuf: func(cap: u32) -> u32;
+
+  /// Parses `len` bytes at inbuf's address. `context` 0 parses a document; otherwise it is the atom id of the
+  /// fragment's context element, or -1 for a name that is not an atom. `flags`: bit 0 the scripting flag, bits 1-2
+  /// the context element's namespace (0 HTML, 1 SVG, 2 MathML), bit 3 the context element is an HTML integration
+  /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks).
+  /// Returns 0.
+  export parse: func(len: u32, context: s32, %flags: u32) -> s32;
+
+  /// The op log (docs/op-log.md): its address and its length in bytes.
+  export log: func() -> u32;
+  export log-len: func() -> u32;
+  /// The nodes the log creates, counting node 0.
+  export node-count: func() -> u32;
+  /// The end of the bytes the log's strings point into, which start at inbuf's address.
+  export text-end: func() -> u32;
+
+  /// Tokenizer parse errors as (code, byte offset) pairs, sorted by offset. Code names are in src/errors.ts.
+  /// Tree construction errors are not reported.
+  export errors: func() -> u32;
+  export error-count: func() -> u32;
+
+  /// 64 bytes the host may write a name into before calling atom.
+  export scratch: func() -> u32;
+  /// The atom id of the `n` lowercase bytes at `p`, or 0.
+  export atom: func(p: u32, n: u32) -> u32;
+  /// An atom's name: its address and length.
+  export atom-text: func(id: u32) -> u32;
+  export atom-len: func(id: u32) -> u32;
+}

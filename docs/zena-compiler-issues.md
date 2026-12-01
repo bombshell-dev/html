@@ -47,3 +47,6 @@ chains only run after a tag or a character reference.
   constant stack over megabytes of input.
 - `export * from './sink-tokens.zena'` (the generated `engine/hooks.zena`) adds no trampolines: the sink's hooks
   compile to direct calls that `wasm-opt` inlines.
+- Tree construction (`engine/tree.zena`, about 2,600 lines of i32 and boolean logic over linear memory) compiled
+  and passed the tree-construction suite with no new workarounds. Module-level `boolean` vars, `&&`/`||`
+  precedence, and recursion for "reprocess the token" all behave as in TypeScript.
