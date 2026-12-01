@@ -1,10 +1,10 @@
 // The op log (docs/op-log.md) and the mirror of the tree it describes. Tree construction (engine/tree.zena) decides
 // what to create and where; this module writes the records and keeps the mirror in step, so any builder that drives
 // it emits the same log for the same tree. Node ids are creation order; id 0 is the root.
-import { getU8, setI32, getI32 } from './mem.zena';
+import { getU8, setI32, getI32, divU } from './mem.zena';
 import { T_NAME_OFF, T_NAME_LEN, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF, T_TARGET_LEN, T_PUBLIC_OFF,
   T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN } from './layout.zena';
-import { regPush, regBase, regLen, regSetLen, inBase, fail, R_ATTR, R_NODE, R_OUT, ST_NODES } from './token.zena';
+import { regPush, regBase, regLen, regSetLen, inBase, R_ATTR, R_NODE, R_OUT } from './token.zena';
 import {
   atomCat, atomFlags, AF_SVG_ATTR_ADJ, AF_MATHML_ATTR_ADJ, AF_NS_SHIFT, K_SPECIAL, K_SCOPE, K_MATHML_SPECIAL,
   K_MATHML_TEXT_IP, K_SVG_SPECIAL, A_ANNOTATION_XML, A_ENCODING, A_TEMPLATE,
@@ -75,8 +75,6 @@ export let SRC_TOKEN: i32 = -2;
 export let SRC_NONE: i32 = -1;
 
 var nodeCount: i32 = 0;
-// The highest node id the parse may create (the host's node budget), or 0x7fffffff for none.
-var nodeLimit: i32 = 0x7fffffff;
 // The op that created the node last, while it is the log's last op: its id and the offset of its parent word, so an
 // append right after creation folds into it.
 var lastNew: i32 = -1;
@@ -99,10 +97,10 @@ export function oplogBegin(): void {
   lastText = -1;
 }
 
-// Ends the parse with ST_NODES once it would create more than max nodes besides the root; 0 means no limit.
-export function setNodeLimit(max: i32): void {
-  if (max <= 0) nodeLimit = 0x7fffffff;
-  else nodeLimit = max;
+// The node mirror's size for max nodes besides the root, as token.zena's setBudget takes it (0: no limit).
+export function mirrorBytes(max: i32): i32 {
+  if (max <= 0 || max >= divU(0x7fff0000, NODE_SIZE) - 1) return 0;
+  return (max + 1) * NODE_SIZE;
 }
 
 export function nodeTotal(): i32 {
@@ -131,7 +129,6 @@ export function catOf(id: i32): i32 {
 
 export function newNode(kind: i32, q: i32, cat: i32): i32 {
   let id = nodeCount;
-  if (id > nodeLimit) fail(ST_NODES);
   nodeCount = nodeCount + 1;
   let n = regPush(R_NODE, NODE_SIZE);
   setI32(n + N_PARENT, -1);

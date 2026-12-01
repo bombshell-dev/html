@@ -51,8 +51,10 @@ export let R_AIDX: i32 = 11;
 export let R_OUT: i32 = 12;
 
 export var inBase: i32 = 0;
-// The most bytes the op log (R_OUT) may hold: the host's log budget, or MEM_LIMIT for none.
-var logLimit: i32 = 0x7fff0000;
+// The host's budget as the most bytes two regions may hold: the node mirror (R_NODE, one record per node) and the op
+// log (R_OUT). MEM_LIMIT for none.
+var nodeBytes: i32 = 0x7fff0000;
+var logBytes: i32 = 0x7fff0000;
 var inCap: i32 = 0;
 // The length of the input the arena follows.
 var inLen: i32 = 0;
@@ -117,7 +119,11 @@ function grow(r: i32, n: i32): void {
   let a = REG + r * 16;
   let len = getI32(a + 8);
   if (n < 0 || n > MEM_LIMIT - len) fail(ST_MEMORY);
-  if (r == R_OUT && n > logLimit - len) fail(ST_LOG);
+  let max = budget(r);
+  if (n > max - len) {
+    if (r == R_OUT) fail(ST_LOG);
+    fail(ST_NODES);
+  }
   let need = (len + n + 15) & -16;
   let cap = getI32(a + 4);
   let last = REG + R_OUT * 16;
@@ -126,7 +132,7 @@ function grow(r: i32, n: i32): void {
   // Double, or take only what is needed when doubling would not fit.
   var ncap = need;
   if (cap > need - cap && cap <= room) ncap = cap * 2;
-  if (r == R_OUT && ncap > logLimit) ncap = logLimit;
+  if (ncap > max) ncap = clamp(r, max);
   let delta = ncap - cap;
   if (delta > room) fail(ST_MEMORY);
   ensureMemory(liveEnd + delta + 32);
@@ -140,11 +146,27 @@ function grow(r: i32, n: i32): void {
   }
 }
 
-// Ends the parse with ST_LOG once the op log would pass max bytes; 0 means no limit. layout trims the log's capacity to
-// the limit, so a push past it reaches grow, which checks.
-export function setLogLimit(max: i32): void {
-  if (max <= 0 || max > MEM_LIMIT) logLimit = MEM_LIMIT;
-  else logLimit = max;
+// Sets the budget: the node mirror may hold `nodes` bytes and the log `log` bytes (0: no limit). layout trims both
+// regions' capacities to their budgets, so a push past one reaches grow, which ends the parse with ST_NODES or ST_LOG.
+// Nothing on the hot path checks.
+export function setBudget(nodes: i32, log: i32): void {
+  nodeBytes = MEM_LIMIT;
+  logBytes = MEM_LIMIT;
+  if (nodes > 0 && nodes < MEM_LIMIT) nodeBytes = nodes;
+  if (log > 0 && log < MEM_LIMIT) logBytes = log;
+}
+
+function budget(r: i32): i32 {
+  if (r == R_NODE) return nodeBytes;
+  if (r == R_OUT) return logBytes;
+  return MEM_LIMIT;
+}
+
+// A capacity of at most max that still detects the first byte past it. The log is the last region, so its capacity
+// need not keep the regions above it 16-aligned and is exact; a node record (60 bytes) cannot fit in the rounding.
+function clamp(r: i32, max: i32): i32 {
+  if (r == R_OUT) return max;
+  return (max + 15) & -16;
 }
 
 // The address the host writes cap bytes of input to. The input keeps 16 bytes of slack for SIMD reads past its end.
@@ -200,8 +222,8 @@ export function layout(len: i32): i32 {
     setI32(REG + r * 16, at);
     setI32(REG + r * 16 + 8, 0);
     var cap = getI32(REG + r * 16 + 4);
-    if (r == R_OUT && cap > logLimit) {
-      cap = logLimit;
+    if (cap > budget(r)) {
+      cap = clamp(r, budget(r));
       setI32(REG + r * 16 + 4, cap);
     }
     if (cap > MEM_LIMIT - 32 - at) fail(ST_MEMORY);

@@ -2,9 +2,9 @@
 // (docs/op-log.md).
 import { tokenize, arenaEnd } from './tokenizer.zena';
 import {
-  inbuf as inbufImpl, inputFits, setLogLimit, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT,
+  inbuf as inbufImpl, inputFits, setBudget, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT,
 } from './token.zena';
-import { setNodeLimit } from './oplog.zena';
+import { mirrorBytes } from './oplog.zena';
 import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
 import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
 import { routeFast } from './sink-tree.zena';
@@ -32,8 +32,7 @@ export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog:
   // A parse that failed may have stopped while routed to the fast path.
   routeFast(false);
   if (!inputFits(len)) return ST_INPUT;
-  setNodeLimit(maxNodes);
-  setLogLimit(maxLog);
+  setBudget(mirrorBytes(maxNodes), maxLog);
   return guard(len, context, flags);
 }
 
