@@ -26,13 +26,14 @@ import {
   BE_BLOCK, BE_FORM, BE_P, BE_LI, BE_DDDT, BE_HEADING, BE_FORMATTING, BE_APPLET, BE_BR, A_A, A_ADDRESS,
   A_ANNOTATION_XML, A_BASE, A_BASEFONT, A_BGSOUND, A_BODY, A_BR, A_BUTTON, A_CAPTION, A_COL, A_COLGROUP, A_COLOR,
   A_DD, A_DIV, A_DT, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET, A_H1, A_H2, A_H6, A_HEAD, A_HTML, A_IFRAME, A_IMG, A_INPUT, A_LI,
-  A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR, A_NOEMBED, A_NOFRAMES, A_NOSCRIPT, A_OPTGROUP, A_OPTION, A_P,
+  A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR, A_NOEMBED, A_NOFRAMES, A_NOSCRIPT, A_OL, A_OPTGROUP, A_OPTION, A_P,
   A_PLAINTEXT, A_RTC, A_RUBY, A_SCRIPT, A_SELECT, A_SIZE, A_STYLE, A_SVG, A_TABLE, A_TBODY, A_TD, A_TEMPLATE,
-  A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR, A_TYPE, A_XMP,
+  A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR, A_TYPE, A_UL, A_XMP,
 } from './atoms.zena';
 import {
   L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN,
 } from './treedata.zena';
+import { nameIntern, nameFind, nameRec, NR_HEAD } from './names.zena';
 import {
   NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, C_HTML_IP,
   C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf, kindOf, qOf, catOf, newNode,
@@ -105,185 +106,270 @@ var tokState: i32 = 0;
 var templates: i32 = 0;
 var pendNonWs: boolean = false;
 
-// The stack of open elements is indexed so scope checks are constant time: each entry holds its node, the index of
-// the entry below it with the same HTML atom, and for each kind of scope boundary the index of the last boundary at
-// or below it (-1: none). KEY holds the index of the topmost entry per HTML atom. Pushing and popping keep both
-// exact; removing or inserting below the top marks them stale until the next query rebuilds them.
-let OE_SIZE: i32 = 32;
-let OE_PREV: i32 = 4;
-let OE_SCOPE: i32 = 8;
-let OE_LIST: i32 = 12;
-let OE_BUTTON: i32 = 16;
-let OE_TABLE: i32 = 20;
-let OE_SPECIAL: i32 = 24;
-// The last special element other than address, div and p: where the li, dd and dt start tags stop looking.
-let OE_LI: i32 = 28;
+// The stack of open elements, indexed so every question the algorithm asks of it is constant time. Each open element
+// has a slot in R_OPEN; slots rise from the bottom, and an element removed from the middle leaves its slot empty
+// instead of moving the ones above it, so entries link to the live entries below and above them. An entry also sits
+// on doubly linked chains, by slot, which make the topmost open element of a kind one load:
+// - its key's chain: HTML elements by atom, SVG and MathML elements by lowercase atom (one chain for both, as
+//   foreign content's end tags match either), and any other element by its interned name (engine/names.zena);
+// - one chain per class: scope boundaries, special elements, the special elements that end the li, dd and dt
+//   start tags' search (all but address, div and p), and HTML elements.
+// N_OPEN holds an open element's slot + 1.
+let OE_SIZE: i32 = 56;
+let OE_NODE: i32 = 0;
+let OE_BELOW: i32 = 4;
+let OE_ABOVE: i32 = 8;
+let OE_KEY: i32 = 12;
+// Each chain is a pair of fields, the next lower then the next higher entry's slot (-1: none).
+let OE_KEY_CHAIN: i32 = 16;
+let OE_SCOPE_CHAIN: i32 = 24;
+let OE_SPECIAL_CHAIN: i32 = 32;
+let OE_LI_CHAIN: i32 = 40;
+let OE_HTML_CHAIN: i32 = 48;
 
-var indexStale: boolean = false;
-// Open HTML elements whose names are not atoms, which only a name comparison can find.
-var unkeyed: i32 = 0;
+// KEY's layout (scripts/gen/layout.mjs): chain heads, each the topmost entry's slot (-1: none).
+let KEY_FOREIGN: i32 = 1024;
+let H_SCOPE: i32 = KEY + 2048 * 4;
+let H_SPECIAL: i32 = H_SCOPE + 4;
+let H_LI: i32 = H_SCOPE + 8;
+let H_HTML: i32 = H_SCOPE + 12;
+let KEY_HEADS_END: i32 = 2052;
+// Keys from here on are interned names: (record << 1 | foreign) + KEY_NAME.
+let KEY_NAME: i32 = 4096;
 
-function entry(i: i32): i32 {
-  return regBase(R_OPEN) + i * OE_SIZE;
+// Kinds of scope, for inScope.
+let SCOPE_DEFAULT: i32 = 0;
+let SCOPE_LIST: i32 = 1;
+let SCOPE_BUTTON: i32 = 2;
+let SCOPE_TABLE: i32 = 3;
+
+// The slot of the current node (-1: the stack is empty).
+var topSlot: i32 = -1;
+
+function entry(s: i32): i32 {
+  return regBase(R_OPEN) + s * OE_SIZE;
 }
 
-function depth(): i32 {
-  return regLen(R_OPEN) >> 5;
+function nodeAt(s: i32): i32 {
+  return getI32(entry(s));
 }
 
-function openAt(i: i32): i32 {
-  return getI32(entry(i));
+function below(s: i32): i32 {
+  return getI32(entry(s) + OE_BELOW);
+}
+
+function above(s: i32): i32 {
+  return getI32(entry(s) + OE_ABOVE);
 }
 
 function current(): i32 {
-  return getI32(regBase(R_OPEN) + regLen(R_OPEN) - OE_SIZE);
+  return nodeAt(topSlot);
 }
 
 function currentQ(): i32 {
   return qOf(current());
 }
 
-function keyed(q: i32): boolean {
-  return q > 0 && (q >> 16) == NS_HTML;
+// The root element (or the fragment), which never leaves the bottom slot.
+function root(): i32 {
+  return nodeAt(0);
 }
 
-function boundary(c: i32, bits: i32, i: i32, below: i32): i32 {
-  if ((c & bits) != 0) return i;
-  return below;
+// The element directly above the root, or -1.
+function second(): i32 {
+  let s = above(0);
+  if (s < 0) return -1;
+  return nodeAt(s);
 }
 
-// Fills entry i's index fields from entry i - 1 and KEY.
-function fill(i: i32): void {
-  let e = entry(i);
-  let id = getI32(e);
-  let q = qOf(id);
-  let c = catOf(id);
-  var b = -1;
-  var bl = -1;
-  var bb = -1;
-  var bt = -1;
-  var bs = -1;
-  var bli = -1;
-  if (i > 0) {
-    let d = e - OE_SIZE;
-    b = getI32(d + OE_SCOPE);
-    bl = getI32(d + OE_LIST);
-    bb = getI32(d + OE_BUTTON);
-    bt = getI32(d + OE_TABLE);
-    bs = getI32(d + OE_SPECIAL);
-    bli = getI32(d + OE_LI);
-  }
-  setI32(e + OE_SCOPE, boundary(c, K_SCOPE, i, b));
-  setI32(e + OE_LIST, boundary(c, K_SCOPE | K_LIST_SCOPE, i, bl));
-  setI32(e + OE_BUTTON, boundary(c, K_SCOPE | K_BUTTON_SCOPE, i, bb));
-  setI32(e + OE_TABLE, boundary(c, K_TABLE_SCOPE, i, bt));
-  setI32(e + OE_SPECIAL, boundary(c, K_SPECIAL, i, bs));
-  if ((c & K_SPECIAL) != 0 && q != A_ADDRESS && q != A_DIV && q != A_P) bli = i;
-  setI32(e + OE_LI, bli);
-  var prev = -1;
-  if (keyed(q)) {
-    prev = getI32(KEY + q * 4);
-    setI32(KEY + q * 4, i);
-  }
-  setI32(e + OE_PREV, prev);
-}
-
-function freshIndex(): void {
-  if (!indexStale) return;
-  var a = 0;
-  while (a < ATOM_COUNT + 1) {
-    setI32(KEY + a * 4, -1);
-    a = a + 1;
-  }
-  var i = 0;
-  while (i < depth()) {
-    fill(i);
-    i = i + 1;
-  }
-  indexStale = false;
-}
-
-function opened(id: i32, delta: i32): void {
-  setI32(node(id) + N_OPEN, delta);
-  let q = qOf(id);
-  if (q == A_TEMPLATE) templates = templates + delta * 2 - 1;
-  else if (q == 0) unkeyed = unkeyed + delta * 2 - 1;
-}
-
-function push(id: i32): void {
-  setI32(regPush(R_OPEN, OE_SIZE), id);
-  opened(id, 1);
-  if (!indexStale) fill(depth() - 1);
-}
-
-function pop(): void {
-  let e = regBase(R_OPEN) + regLen(R_OPEN) - OE_SIZE;
-  let id = getI32(e);
-  let q = qOf(id);
-  if (!indexStale && keyed(q)) setI32(KEY + q * 4, getI32(e + OE_PREV));
-  opened(id, 0);
-  regSetLen(R_OPEN, regLen(R_OPEN) - OE_SIZE);
-}
-
-// Pops until the stack has n entries.
-function popTo(n: i32): void {
-  while (depth() > n) pop();
-}
-
-function removeOpenAt(i: i32): void {
-  if (i == depth() - 1) {
-    pop();
-    return;
-  }
-  opened(openAt(i), 0);
-  let b = regBase(R_OPEN);
-  let len = regLen(R_OPEN);
-  memMove(b + i * OE_SIZE, b + (i + 1) * OE_SIZE, len - (i + 1) * OE_SIZE);
-  regSetLen(R_OPEN, len - OE_SIZE);
-  indexStale = true;
-}
-
-function insertOpenAt(i: i32, id: i32): void {
-  if (i == depth()) {
-    push(id);
-    return;
-  }
-  regPush(R_OPEN, OE_SIZE);
-  let b = regBase(R_OPEN);
-  let len = regLen(R_OPEN);
-  memMove(b + (i + 1) * OE_SIZE, b + i * OE_SIZE, len - (i + 1) * OE_SIZE);
-  setI32(b + i * OE_SIZE, id);
-  opened(id, 1);
-  indexStale = true;
-}
-
-// Puts el in place of the entry at i, which has the same qualified atom and category word, so the index holds.
-function replaceOpenAt(i: i32, el: i32): void {
-  opened(openAt(i), 0);
-  setI32(entry(i), el);
-  opened(el, 1);
+function slotOf(id: i32): i32 {
+  return getI32(node(id) + N_OPEN) - 1;
 }
 
 function isOpen(id: i32): boolean {
   return getI32(node(id) + N_OPEN) != 0;
 }
 
-function openIndex(id: i32): i32 {
-  if (!isOpen(id)) return -1;
-  var i = depth() - 1;
-  while (openAt(i) != id) i = i - 1;
-  return i;
+function headAddr(key: i32): i32 {
+  if (key < KEY_NAME) return KEY + key * 4;
+  return nameRec((key - KEY_NAME) >> 1) + NR_HEAD + (key & 1) * 4;
 }
 
-// The index of the topmost HTML element with atom a on the stack, or -1.
-function openIndexQ(a: i32): i32 {
-  freshIndex();
-  return getI32(KEY + a * 4);
+function keyTop(key: i32): i32 {
+  return getI32(headAddr(key));
 }
 
-function maxIndex(a: i32, b: i32): i32 {
+function nameKey(off: i32, len: i32, foreign: i32): i32 {
+  return (nameIntern(off, len) << 1 | foreign) + KEY_NAME;
+}
+
+function keyOf(id: i32): i32 {
+  let q = qOf(id);
+  let a = q & 0xffff;
+  let foreign = q >> 16 != NS_HTML;
+  if (a != 0) {
+    if (foreign) return KEY_FOREIGN + lowerAtom(a);
+    return a;
+  }
+  var f = 0;
+  if (foreign) f = 1;
+  let n = node(id);
+  return nameKey(getI32(n + N_NAME), getI32(n + N_NLEN), f);
+}
+
+// The key of the current tag's name in foreign content (foreign: 1) or HTML, or -1 when no open element has it.
+function tagKey(foreign: i32): i32 {
+  let a = getI32(T_ATOM);
+  if (a != 0) return a + KEY_FOREIGN * foreign;
+  let r = nameFind(inBase + getI32(T_NAME_OFF), getI32(T_NAME_LEN));
+  if (r < 0) return -1;
+  return (r << 1 | foreign) + KEY_NAME;
+}
+
+// The class chains id's element is on, as bits of 1 << (chain field - OE_SCOPE_CHAIN >> 3).
+function classes(id: i32): i32 {
+  let c = catOf(id);
+  let q = qOf(id);
+  var m = 0;
+  if ((c & K_SCOPE) != 0) m = 1;
+  if ((c & K_SPECIAL) != 0) {
+    m = m | 2;
+    if (q != A_ADDRESS && q != A_DIV && q != A_P) m = m | 4;
+  }
+  if (q >> 16 == NS_HTML) m = m | 8;
+  return m;
+}
+
+function classHead(bit: i32): i32 {
+  if (bit == 1) return H_SCOPE;
+  if (bit == 2) return H_SPECIAL;
+  if (bit == 4) return H_LI;
+  return H_HTML;
+}
+
+function classField(bit: i32): i32 {
+  if (bit == 1) return OE_SCOPE_CHAIN;
+  if (bit == 2) return OE_SPECIAL_CHAIN;
+  if (bit == 4) return OE_LI_CHAIN;
+  return OE_HTML_CHAIN;
+}
+
+// Puts the entry at slot s on top of the chain at field f whose head is at address h.
+function chainPush(s: i32, f: i32, h: i32): void {
+  let top = getI32(h);
+  setI32(entry(s) + f, top);
+  setI32(entry(s) + f + 4, -1);
+  if (top >= 0) setI32(entry(top) + f + 4, s);
+  setI32(h, s);
+}
+
+function chainCut(s: i32, f: i32, h: i32): void {
+  let e = entry(s);
+  let lo = getI32(e + f);
+  let hi = getI32(e + f + 4);
+  if (lo >= 0) setI32(entry(lo) + f + 4, hi);
+  if (hi >= 0) setI32(entry(hi) + f, lo);
+  else setI32(h, lo);
+}
+
+// Points the neighbours of the entry just copied into slot s at s.
+function chainMoved(s: i32, f: i32, h: i32): void {
+  let e = entry(s);
+  let lo = getI32(e + f);
+  let hi = getI32(e + f + 4);
+  if (lo >= 0) setI32(entry(lo) + f + 4, s);
+  if (hi >= 0) setI32(entry(hi) + f, s);
+  else setI32(h, s);
+}
+
+// Applies op (0: push, 1: cut, 2: moved) to every chain the entry at slot s is on.
+function chains(s: i32, op: i32): void {
+  let e = entry(s);
+  let key = getI32(e + OE_KEY);
+  chainOp(s, OE_KEY_CHAIN, headAddr(key), op);
+  let m = classes(getI32(e));
+  var bit = 1;
+  while (bit <= 8) {
+    if ((m & bit) != 0) chainOp(s, classField(bit), classHead(bit), op);
+    bit = bit << 1;
+  }
+}
+
+function chainOp(s: i32, f: i32, h: i32, op: i32): void {
+  if (op == 0) chainPush(s, f, h);
+  else if (op == 1) chainCut(s, f, h);
+  else chainMoved(s, f, h);
+}
+
+function opened(id: i32, slot: i32): void {
+  setI32(node(id) + N_OPEN, slot + 1);
+  if (qOf(id) == A_TEMPLATE) {
+    if (slot < 0) templates = templates - 1;
+    else templates = templates + 1;
+  }
+}
+
+function push(id: i32): void {
+  let key = keyOf(id);
+  let s = topSlot + 1;
+  regPush(R_OPEN, OE_SIZE);
+  let e = entry(s);
+  setI32(e, id);
+  setI32(e + OE_BELOW, topSlot);
+  setI32(e + OE_ABOVE, -1);
+  setI32(e + OE_KEY, key);
+  if (topSlot >= 0) setI32(entry(topSlot) + OE_ABOVE, s);
+  topSlot = s;
+  chains(s, 0);
+  opened(id, s);
+}
+
+function pop(): void {
+  let s = topSlot;
+  chains(s, 1);
+  opened(nodeAt(s), -1);
+  topSlot = below(s);
+  if (topSlot >= 0) setI32(entry(topSlot) + OE_ABOVE, -1);
+  regSetLen(R_OPEN, (topSlot + 1) * OE_SIZE);
+}
+
+// Pops every entry at slot n and above.
+function popTo(n: i32): void {
+  while (topSlot >= n) pop();
+}
+
+function removeOpen(id: i32): void {
+  let s = slotOf(id);
+  if (s < 0) return;
+  if (s == topSlot) {
+    pop();
+    return;
+  }
+  chains(s, 1);
+  opened(id, -1);
+  let lo = below(s);
+  let hi = above(s);
+  setI32(entry(hi) + OE_BELOW, lo);
+  if (lo >= 0) setI32(entry(lo) + OE_ABOVE, hi);
+  setI32(entry(s), -1);
+}
+
+// Puts el in place of the open element old, which has the same qualified atom and category word.
+function replaceOpen(old: i32, el: i32): void {
+  let s = slotOf(old);
+  opened(old, -1);
+  setI32(entry(s), el);
+  opened(el, s);
+}
+
+function maxSlot(a: i32, b: i32): i32 {
   if (a > b) return a;
   return b;
+}
+
+// The slot of the topmost open HTML element with atom a, or -1.
+function openIndexQ(a: i32): i32 {
+  return keyTop(a);
 }
 
 function popUntilQ(q: i32): void {
@@ -291,31 +377,94 @@ function popUntilQ(q: i32): void {
   if (i >= 0) popTo(i);
 }
 
-function removeOpen(id: i32): void {
-  let i = openIndex(id);
-  if (i >= 0) removeOpenAt(i);
-}
-
-// Whether no boundary of the scope at field (OE_SCOPE, OE_LIST, OE_BUTTON, OE_TABLE) is above the entry at index i.
-function inScopeAt(i: i32, field: i32): boolean {
+// Whether no boundary of the scope kind is above the entry at slot i.
+function inScopeAt(i: i32, kind: i32): boolean {
   if (i < 0) return false;
-  freshIndex();
-  return i >= getI32(entry(depth() - 1) + field);
+  var b = getI32(H_SCOPE);
+  if (kind == SCOPE_LIST) b = maxSlot(b, maxSlot(keyTop(A_OL), keyTop(A_UL)));
+  else if (kind == SCOPE_BUTTON) b = maxSlot(b, keyTop(A_BUTTON));
+  else if (kind == SCOPE_TABLE) b = maxSlot(keyTop(A_HTML), maxSlot(keyTop(A_TABLE), keyTop(A_TEMPLATE)));
+  return i >= b;
 }
 
-function inScope(a: i32, field: i32): boolean {
-  return inScopeAt(openIndexQ(a), field);
+function inScope(a: i32, kind: i32): boolean {
+  return inScopeAt(openIndexQ(a), kind);
 }
 
-// The index of the topmost HTML h1-h6 element, or -1.
+// The slot of the topmost HTML h1-h6 element, or -1.
 function headingIndex(): i32 {
   var i = openIndexQ(A_H1);
   var a = A_H2;
   while (a <= A_H6) {
-    i = maxIndex(i, openIndexQ(a));
+    i = maxSlot(i, openIndexQ(a));
     a = a + 1;
   }
   return i;
+}
+
+// Moves the entry at slot from down to the empty slot to, keeping its chains and links in order.
+function moveDown(from: i32, to: i32): void {
+  memMove(entry(to), entry(from), OE_SIZE);
+  setI32(entry(from), -1);
+  setI32(node(nodeAt(to)) + N_OPEN, to + 1);
+  chains(to, 2);
+}
+
+// The adoption agency's last stack step: removes the formatting element fe and opens el, a clone of it, directly
+// above the furthest block at slot fbs. The inner loop left only clones open between them, none with fe's atom (the
+// list of active formatting elements keeps open elements in stack order, so such a clone would have been fe).
+// The furthest block, with the clones directly below it, moves down one slot into the space below, so el takes
+// the furthest block's slot and nothing above it moves. The furthest block is an HTML element, as a special
+// foreign element would be a scope boundary above fe.
+function replaceFormatting(fe: i32, fbs: i32, el: i32): void {
+  let fes = slotOf(fe);
+  let key = getI32(entry(fes) + OE_KEY);
+  let keyHi = getI32(entry(fes) + OE_KEY_CHAIN + 4);
+  removeOpen(fe);
+  let hi = above(fbs);
+  var free = fbs - 1;
+  while (free > fes && nodeAt(free) >= 0) free = free - 1;
+  let lo = below(free + 1);
+  var s = free + 1;
+  while (s <= fbs) {
+    moveDown(s, s - 1);
+    s = s + 1;
+  }
+  s = free;
+  var prev = lo;
+  while (s < fbs) {
+    setI32(entry(s) + OE_BELOW, prev);
+    setI32(entry(s) + OE_ABOVE, s + 1);
+    prev = s;
+    s = s + 1;
+  }
+  if (lo >= 0) setI32(entry(lo) + OE_ABOVE, free);
+  let e = entry(fbs);
+  setI32(e, el);
+  setI32(e + OE_BELOW, fbs - 1);
+  setI32(e + OE_ABOVE, hi);
+  setI32(e + OE_KEY, key);
+  if (hi >= 0) setI32(entry(hi) + OE_BELOW, fbs);
+  var keyLo = getI32(headAddr(key));
+  if (keyHi >= 0) keyLo = getI32(entry(keyHi) + OE_KEY_CHAIN);
+  setI32(e + OE_KEY_CHAIN, keyLo);
+  setI32(e + OE_KEY_CHAIN + 4, keyHi);
+  chainMoved(fbs, OE_KEY_CHAIN, headAddr(key));
+  let fb = fbs - 1;
+  setI32(e + OE_HTML_CHAIN, fb);
+  setI32(e + OE_HTML_CHAIN + 4, getI32(entry(fb) + OE_HTML_CHAIN + 4));
+  chainMoved(fbs, OE_HTML_CHAIN, H_HTML);
+  opened(el, fbs);
+}
+
+// Empties the stack and its index.
+function stackBegin(): void {
+  topSlot = -1;
+  var k = 0;
+  while (k < KEY_HEADS_END) {
+    setI32(KEY + k * 4, -1);
+    k = k + 1;
+  }
 }
 
 function afeLen(): i32 {
@@ -413,7 +562,7 @@ function closeP(): void {
 }
 
 function closePInButtonScope(): void {
-  if (inScope(A_P, OE_BUTTON)) closeP();
+  if (inScope(A_P, SCOPE_BUTTON)) closeP();
 }
 
 function matchAny(p: i32, n: i32, list: i32, prefix: boolean): boolean {
@@ -438,18 +587,18 @@ function place(override: i32): void {
   if (target < 0) target = current();
   locRef = -1;
   if (foster && (catOf(target) & K_FOSTER) != 0) {
-    let i = maxIndex(openIndexQ(A_TEMPLATE), openIndexQ(A_TABLE));
+    let i = maxSlot(openIndexQ(A_TEMPLATE), openIndexQ(A_TABLE));
     if (i < 0) {
-      target = openAt(0);
+      target = root();
     } else {
-      let last = openAt(i);
+      let last = nodeAt(i);
       if (qOf(last) == A_TEMPLATE) {
         target = last;
       } else if (parentOf(last) >= 0) {
         target = parentOf(last);
         locRef = last;
       } else {
-        target = openAt(i - 1);
+        target = nodeAt(below(i));
       }
     }
   }
@@ -575,21 +724,21 @@ function adoption(subject: i32): boolean {
     let fi = afeFindQ(subject);
     if (fi < 0) return false;
     let fe = afeAt(fi);
-    let si = openIndex(fe);
+    let si = slotOf(fe);
     if (si < 0) {
       afeRemoveAt(fi);
       return true;
     }
-    if (!inScopeAt(si, OE_SCOPE)) return true;
-    var fbi = si + 1;
-    while (fbi < depth() && (catOf(openAt(fbi)) & K_SPECIAL) == 0) fbi = fbi + 1;
-    if (fbi >= depth()) {
+    if (!inScopeAt(si, SCOPE_DEFAULT)) return true;
+    var fbi = above(si);
+    while (fbi >= 0 && (catOf(nodeAt(fbi)) & K_SPECIAL) == 0) fbi = above(fbi);
+    if (fbi < 0) {
       popTo(si);
       afeRemoveAt(fi);
       return true;
     }
-    let fb = openAt(fbi);
-    let common = openAt(si - 1);
+    let fb = nodeAt(fbi);
+    let common = nodeAt(below(si));
     afeInsertAt(fi + 1, BOOKMARK);
     var bookmarkMoved = false;
     var lastNode = fb;
@@ -597,8 +746,8 @@ function adoption(subject: i32): boolean {
     var inner = 0;
     while (true) {
       inner = inner + 1;
-      idx = idx - 1;
-      var nd = openAt(idx);
+      idx = below(idx);
+      var nd = nodeAt(idx);
       if (nd == fe) break;
       var ai = afeIndex(nd);
       if (inner > 3 && ai >= 0) {
@@ -606,12 +755,12 @@ function adoption(subject: i32): boolean {
         ai = -1;
       }
       if (ai < 0) {
-        removeOpenAt(idx);
+        removeOpen(nd);
         continue;
       }
       let ne = cloneElement(nd);
       afeSet(ai, ne);
-      replaceOpenAt(idx, ne);
+      replaceOpen(nd, ne);
       nd = ne;
       if (!bookmarkMoved) {
         afeRemoveAt(afeIndex(BOOKMARK));
@@ -633,70 +782,52 @@ function adoption(subject: i32): boolean {
     let ne = cloneElement(fe);
     afeRemoveAt(afeIndex(fe));
     afeSet(afeIndex(BOOKMARK), ne);
-    removeOpen(fe);
-    insertOpenAt(openIndex(fb) + 1, ne);
+    replaceFormatting(fe, slotOf(fb), ne);
     moveChildren(fb, ne);
     insertAt(ne, fb, -1);
   }
   return true;
 }
 
+// The topmost open element whose atom the reset rules name, so resetting walks no further than one lookup each.
 function resetMode(): void {
-  var i = depth() - 1;
-  while (true) {
-    var q = qOf(openAt(i));
-    let last = i == 0;
-    if (last && fragment) q = ctxQ;
-    if ((q == A_TD || q == A_TH) && !last) {
-      mode = M_IN_CELL;
-      return;
-    }
-    if (q == A_TR) {
-      mode = M_IN_ROW;
-      return;
-    }
-    if (q == A_TBODY || q == A_THEAD || q == A_TFOOT) {
-      mode = M_IN_TABLE_BODY;
-      return;
-    }
-    if (q == A_CAPTION) {
-      mode = M_IN_CAPTION;
-      return;
-    }
-    if (q == A_COLGROUP) {
-      mode = M_IN_COLUMN_GROUP;
-      return;
-    }
-    if (q == A_TABLE) {
-      mode = M_IN_TABLE;
-      return;
-    }
-    if (q == A_TEMPLATE) {
-      mode = tmplCurrent();
-      return;
-    }
-    if (q == A_HEAD && !last) {
-      mode = M_IN_HEAD;
-      return;
-    }
-    if (q == A_BODY) {
-      mode = M_IN_BODY;
-      return;
-    }
-    if (q == A_FRAMESET) {
-      mode = M_IN_FRAMESET;
-      return;
-    }
-    if (q == A_HTML) {
-      if (headPtr < 0) mode = M_BEFORE_HEAD;
-      else mode = M_AFTER_HEAD;
-      return;
-    }
-    if (last) {
-      mode = M_IN_BODY;
-      return;
-    }
-    i = i - 1;
+  var i = openIndexQ(A_HTML);
+  i = maxSlot(i, maxSlot(openIndexQ(A_TD), openIndexQ(A_TH)));
+  i = maxSlot(i, maxSlot(openIndexQ(A_TR), openIndexQ(A_TBODY)));
+  i = maxSlot(i, maxSlot(openIndexQ(A_THEAD), openIndexQ(A_TFOOT)));
+  i = maxSlot(i, maxSlot(openIndexQ(A_CAPTION), openIndexQ(A_COLGROUP)));
+  i = maxSlot(i, maxSlot(openIndexQ(A_TABLE), openIndexQ(A_TEMPLATE)));
+  i = maxSlot(i, maxSlot(openIndexQ(A_HEAD), openIndexQ(A_BODY)));
+  i = maxSlot(i, openIndexQ(A_FRAMESET));
+  let last = i <= 0;
+  var q = -1;
+  if (i >= 0) q = qOf(nodeAt(i));
+  if (last && fragment) q = ctxQ;
+  if ((q == A_TD || q == A_TH) && !last) {
+    mode = M_IN_CELL;
+  } else if (q == A_TR) {
+    mode = M_IN_ROW;
+  } else if (q == A_TBODY || q == A_THEAD || q == A_TFOOT) {
+    mode = M_IN_TABLE_BODY;
+  } else if (q == A_CAPTION) {
+    mode = M_IN_CAPTION;
+  } else if (q == A_COLGROUP) {
+    mode = M_IN_COLUMN_GROUP;
+  } else if (q == A_TABLE) {
+    mode = M_IN_TABLE;
+  } else if (q == A_TEMPLATE) {
+    mode = tmplCurrent();
+  } else if (q == A_HEAD && !last) {
+    mode = M_IN_HEAD;
+  } else if (q == A_BODY) {
+    mode = M_IN_BODY;
+  } else if (q == A_FRAMESET) {
+    mode = M_IN_FRAMESET;
+  } else if (q == A_HTML) {
+    if (headPtr < 0) mode = M_BEFORE_HEAD;
+    else mode = M_AFTER_HEAD;
+  } else {
+    mode = M_IN_BODY;
   }
 }
 
@@ -873,19 +1004,19 @@ function charsStep(off: i32, len: i32): i32 {
 }
 
 function acnQ(): i32 {
-  if (fragment && depth() == 1) return ctxQ;
+  if (fragment && topSlot == 0) return ctxQ;
   return currentQ();
 }
 
 function acnCat(): i32 {
-  if (fragment && depth() == 1) return ctxCat;
+  if (fragment && topSlot == 0) return ctxCat;
   return catOf(current());
 }
 
 // Whether a token goes to the HTML content rules rather than foreign content's (start: a start tag's atom, -1 for a
 // character token, -2 for anything else).
 function htmlRules(start: i32): boolean {
-  if (depth() == 0) return true;
+  if (topSlot < 0) return true;
   let q = acnQ();
   if ((q >> 16) == NS_HTML) return true;
   if (start == -2) return false;
@@ -1180,7 +1311,7 @@ function startBody(): void {
     let fi = afeFindQ(A_A);
     if (fi >= 0) {
       let existing = afeAt(fi);
-      if (!adoption(A_A)) anyOtherEnd(A_A, 0, 0);
+      if (!adoption(A_A)) anyOtherEnd(A_A);
       let ai = afeIndex(existing);
       if (ai >= 0) afeRemoveAt(ai);
       removeOpen(existing);
@@ -1203,9 +1334,9 @@ function startBody(): void {
   if (g == BS_LI || g == BS_DDDT) {
     framesetOk = false;
     var i = openIndexQ(A_LI);
-    if (g == BS_DDDT) i = maxIndex(openIndexQ(A_DD), openIndexQ(A_DT));
-    if (i >= 0 && i >= getI32(entry(depth() - 1) + OE_LI)) {
-      let q = qOf(openAt(i));
+    if (g == BS_DDDT) i = maxSlot(openIndexQ(A_DD), openIndexQ(A_DT));
+    if (i >= 0 && i >= getI32(H_LI)) {
+      let q = qOf(nodeAt(i));
       impliedEnd(K_IMPLIED_END, q);
       popUntilQ(q);
     }
@@ -1235,7 +1366,7 @@ function startBody(): void {
   }
   if (g == BS_INPUT) {
     if (ctxQ == A_SELECT) return;
-    if (inScope(A_SELECT, OE_SCOPE)) popUntilQ(A_SELECT);
+    if (inScope(A_SELECT, SCOPE_DEFAULT)) popUntilQ(A_SELECT);
     reconstruct();
     insertHtml();
     pop();
@@ -1244,18 +1375,19 @@ function startBody(): void {
   }
   if (g == BS_HTML) {
     if (templates > 0) return;
-    addAttrsFromToken(openAt(0));
+    addAttrsFromToken(root());
     return;
   }
   if (g == BS_BODY) {
-    if (depth() == 1 || qOf(openAt(1)) != A_BODY || templates > 0) return;
+    let body = second();
+    if (body < 0 || qOf(body) != A_BODY || templates > 0) return;
     framesetOk = false;
-    addAttrsFromToken(openAt(1));
+    addAttrsFromToken(body);
     return;
   }
   if (g == BS_FRAMESET) {
-    if (depth() == 1 || qOf(openAt(1)) != A_BODY || !framesetOk) return;
-    let body = openAt(1);
+    let body = second();
+    if (body < 0 || qOf(body) != A_BODY || !framesetOk) return;
     if (parentOf(body) >= 0) removeNode(body);
     popTo(1);
     insertHtml();
@@ -1276,7 +1408,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_BUTTON) {
-    if (inScope(A_BUTTON, OE_SCOPE)) {
+    if (inScope(A_BUTTON, SCOPE_DEFAULT)) {
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(A_BUTTON);
     }
@@ -1287,8 +1419,8 @@ function startBody(): void {
   }
   if (g == BS_NOBR) {
     reconstruct();
-    if (inScope(A_NOBR, OE_SCOPE)) {
-      if (!adoption(A_NOBR)) anyOtherEnd(A_NOBR, 0, 0);
+    if (inScope(A_NOBR, SCOPE_DEFAULT)) {
+      if (!adoption(A_NOBR)) anyOtherEnd(A_NOBR);
       reconstruct();
     }
     pushFormatting(insertHtml());
@@ -1308,7 +1440,7 @@ function startBody(): void {
   }
   if (g == BS_HR) {
     closePInButtonScope();
-    if (inScope(A_SELECT, OE_SCOPE)) impliedEnd(K_IMPLIED_END, -1);
+    if (inScope(A_SELECT, SCOPE_DEFAULT)) impliedEnd(K_IMPLIED_END, -1);
     insertHtml();
     pop();
     framesetOk = false;
@@ -1346,7 +1478,7 @@ function startBody(): void {
   }
   if (g == BS_SELECT) {
     if (ctxQ == A_SELECT) return;
-    if (inScope(A_SELECT, OE_SCOPE)) {
+    if (inScope(A_SELECT, SCOPE_DEFAULT)) {
       popUntilQ(A_SELECT);
       return;
     }
@@ -1356,7 +1488,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_OPTION || g == BS_OPTGROUP) {
-    if (inScope(A_SELECT, OE_SCOPE)) {
+    if (inScope(A_SELECT, SCOPE_DEFAULT)) {
       if (g == BS_OPTION) impliedEnd(K_IMPLIED_END, A_OPTGROUP);
       else impliedEnd(K_IMPLIED_END, -1);
     } else if (currentQ() == A_OPTION) {
@@ -1367,7 +1499,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_RB || g == BS_RP) {
-    if (inScope(A_RUBY, OE_SCOPE)) {
+    if (inScope(A_RUBY, SCOPE_DEFAULT)) {
       if (g == BS_RB) impliedEnd(K_IMPLIED_END, -1);
       else impliedEnd(K_IMPLIED_END, A_RTC);
     }
@@ -1432,7 +1564,7 @@ function startTable(): void {
     return;
   }
   if (a == A_TABLE) {
-    if (!inScope(A_TABLE, OE_TABLE)) return;
+    if (!inScope(A_TABLE, SCOPE_TABLE)) return;
     popUntilQ(A_TABLE);
     resetMode();
     start();
@@ -1462,7 +1594,7 @@ function startTable(): void {
 function startCaption(): void {
   let a = getI32(T_ATOM);
   if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
-    if (!inScope(A_CAPTION, OE_TABLE)) return;
+    if (!inScope(A_CAPTION, SCOPE_TABLE)) return;
     impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(A_CAPTION);
     clearToMarker();
@@ -1521,7 +1653,7 @@ function startTableBody(): void {
 }
 
 function tableBodyInScope(): boolean {
-  return inScope(A_TBODY, OE_TABLE) || inScope(A_THEAD, OE_TABLE) || inScope(A_TFOOT, OE_TABLE);
+  return inScope(A_TBODY, SCOPE_TABLE) || inScope(A_THEAD, SCOPE_TABLE) || inScope(A_TFOOT, SCOPE_TABLE);
 }
 
 function startRow(): void {
@@ -1534,7 +1666,7 @@ function startRow(): void {
     return;
   }
   if (a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
-    if (!inScope(A_TR, OE_TABLE)) return;
+    if (!inScope(A_TR, SCOPE_TABLE)) return;
     clearToContext(A_TR, -1, -1);
     pop();
     mode = M_IN_TABLE_BODY;
@@ -1546,7 +1678,7 @@ function startRow(): void {
 
 function closeCell(): void {
   impliedEnd(K_IMPLIED_END, -1);
-  popTo(maxIndex(openIndexQ(A_TD), openIndexQ(A_TH)));
+  popTo(maxSlot(openIndexQ(A_TD), openIndexQ(A_TH)));
   clearToMarker();
   mode = M_IN_ROW;
 }
@@ -1554,7 +1686,7 @@ function closeCell(): void {
 function startCell(): void {
   let a = getI32(T_ATOM);
   if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
-    if (!inScope(A_TD, OE_TABLE) && !inScope(A_TH, OE_TABLE)) return;
+    if (!inScope(A_TD, SCOPE_TABLE) && !inScope(A_TH, SCOPE_TABLE)) return;
     closeCell();
     start();
     return;
@@ -1579,32 +1711,15 @@ function startTemplate(): void {
   start();
 }
 
-// "Any other end tag" in body, for the tag with atom a (0: the name at nameOff/nameLen, relative to the input).
-function anyOtherEnd(a: i32, nameOff: i32, nameLen: i32): void {
-  if (a != 0) {
-    let t = openIndexQ(a);
-    if (t < 0 || t < getI32(entry(depth() - 1) + OE_SPECIAL)) return;
-    impliedEnd(K_IMPLIED_END, a);
-    popTo(t);
-    return;
-  }
-  if (unkeyed == 0) return;
-  var i = depth() - 1;
-  while (i >= 0) {
-    let n = openAt(i);
-    let q = qOf(n);
-    var same = false;
-    if (a != 0) same = q == a;
-    else same = q == 0 && getI32(node(n) + N_NLEN) == nameLen &&
-      sameBytes(inBase + getI32(node(n) + N_NAME), inBase + nameOff, nameLen);
-    if (same) {
-      impliedEnd(K_IMPLIED_END, q);
-      popTo(i);
-      return;
-    }
-    if ((catOf(n) & K_SPECIAL) != 0) return;
-    i = i - 1;
-  }
+// "Any other end tag" in body, for the current tag (a: its atom, or 0 to look it up by name).
+function anyOtherEnd(a: i32): void {
+  var key = a;
+  if (a == 0) key = tagKey(0);
+  if (key < 0) return;
+  let t = keyTop(key);
+  if (t < 0 || t < getI32(H_SPECIAL)) return;
+  impliedEnd(K_IMPLIED_END, qOf(nodeAt(t)));
+  popTo(t);
 }
 
 function end(): void {
@@ -1616,7 +1731,7 @@ function end(): void {
   let a = getI32(T_ATOM);
   if (m == M_IN_CELL) {
     if (a == A_TD || a == A_TH) {
-      if (!inScope(a, OE_TABLE)) return;
+      if (!inScope(a, SCOPE_TABLE)) return;
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(a);
       clearToMarker();
@@ -1625,7 +1740,7 @@ function end(): void {
     }
     if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML) return;
     if (a == A_TABLE || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
-      if (!inScope(a, OE_TABLE)) return;
+      if (!inScope(a, SCOPE_TABLE)) return;
       closeCell();
       end();
       return;
@@ -1640,14 +1755,14 @@ function end(): void {
   }
   if (m == M_IN_ROW) {
     if (a == A_TR) {
-      if (!inScope(A_TR, OE_TABLE)) return;
+      if (!inScope(A_TR, SCOPE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
       return;
     }
     if (a == A_TABLE) {
-      if (!inScope(A_TR, OE_TABLE)) return;
+      if (!inScope(A_TR, SCOPE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
@@ -1655,7 +1770,7 @@ function end(): void {
       return;
     }
     if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
-      if (!inScope(a, OE_TABLE) || !inScope(A_TR, OE_TABLE)) return;
+      if (!inScope(a, SCOPE_TABLE) || !inScope(A_TR, SCOPE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
@@ -1668,7 +1783,7 @@ function end(): void {
   }
   if (m == M_IN_TABLE_BODY) {
     if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
-      if (!inScope(a, OE_TABLE)) return;
+      if (!inScope(a, SCOPE_TABLE)) return;
       clearToContext(A_TBODY, A_TFOOT, A_THEAD);
       pop();
       mode = M_IN_TABLE;
@@ -1693,7 +1808,7 @@ function end(): void {
   }
   if (m == M_IN_CAPTION) {
     if (a == A_CAPTION || a == A_TABLE) {
-      if (!inScope(A_CAPTION, OE_TABLE)) return;
+      if (!inScope(A_CAPTION, SCOPE_TABLE)) return;
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(A_CAPTION);
       clearToMarker();
@@ -1782,7 +1897,7 @@ function end(): void {
     return;
   }
   if (m == M_IN_FRAMESET) {
-    if (a != A_FRAMESET || current() == openAt(0)) return;
+    if (a != A_FRAMESET || topSlot == 0) return;
     pop();
     if (!fragment && currentQ() != A_FRAMESET) mode = M_AFTER_FRAMESET;
     return;
@@ -1822,7 +1937,7 @@ function endHead(): void {
 function endTable(): void {
   let a = getI32(T_ATOM);
   if (a == A_TABLE) {
-    if (!inScope(A_TABLE, OE_TABLE)) return;
+    if (!inScope(A_TABLE, SCOPE_TABLE)) return;
     popUntilQ(A_TABLE);
     resetMode();
     return;
@@ -1841,15 +1956,15 @@ function endBody(): void {
   let a = getI32(T_ATOM);
   let g = atomCat(a) >>> 24;
   if (g == 0) {
-    anyOtherEnd(a, getI32(T_NAME_OFF), getI32(T_NAME_LEN));
+    anyOtherEnd(a);
     return;
   }
   if (g == BE_FORMATTING) {
-    if (!adoption(a)) anyOtherEnd(a, 0, 0);
+    if (!adoption(a)) anyOtherEnd(a);
     return;
   }
   if (g == BE_BLOCK || g == BE_APPLET || g == BE_DDDT) {
-    if (!inScope(a, OE_SCOPE)) return;
+    if (!inScope(a, SCOPE_DEFAULT)) return;
     if (g == BE_DDDT) impliedEnd(K_IMPLIED_END, a);
     else impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(a);
@@ -1857,25 +1972,25 @@ function endBody(): void {
     return;
   }
   if (g == BE_P) {
-    if (!inScope(A_P, OE_BUTTON)) insertSynthetic(A_P);
+    if (!inScope(A_P, SCOPE_BUTTON)) insertSynthetic(A_P);
     closeP();
     return;
   }
   if (g == BE_LI) {
-    if (!inScope(A_LI, OE_LIST)) return;
+    if (!inScope(A_LI, SCOPE_LIST)) return;
     impliedEnd(K_IMPLIED_END, A_LI);
     popUntilQ(A_LI);
     return;
   }
   if (g == BE_HEADING) {
-    if (!inScopeAt(headingIndex(), OE_SCOPE)) return;
+    if (!inScopeAt(headingIndex(), SCOPE_DEFAULT)) return;
     impliedEnd(K_IMPLIED_END, -1);
     while ((catOf(current()) & K_HEADING) == 0) pop();
     pop();
     return;
   }
   if (g == BE_BODY || g == BE_HTML) {
-    if (!inScope(A_BODY, OE_SCOPE)) return;
+    if (!inScope(A_BODY, SCOPE_DEFAULT)) return;
     mode = M_AFTER_BODY;
     if (g == BE_HTML) end();
     return;
@@ -1884,12 +1999,12 @@ function endBody(): void {
     if (!inTemplateContents()) {
       let n = formPtr;
       formPtr = -1;
-      if (n < 0 || !inScopeAt(openIndex(n), OE_SCOPE)) return;
+      if (n < 0 || !inScopeAt(slotOf(n), SCOPE_DEFAULT)) return;
       impliedEnd(K_IMPLIED_END, -1);
       removeOpen(n);
       return;
     }
-    if (!inScope(A_FORM, OE_SCOPE)) return;
+    if (!inScope(A_FORM, SCOPE_DEFAULT)) return;
     impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(A_FORM);
     return;
@@ -1917,7 +2032,7 @@ function other(kind: i32): void {
     if (kind != TK_EOF) {
       var parent = -1;
       if (m == M_BEFORE_HTML || m == M_AFTER_AFTER_BODY || m == M_AFTER_AFTER_FRAMESET) parent = 0;
-      else if (m == M_AFTER_BODY) parent = openAt(0);
+      else if (m == M_AFTER_BODY) parent = root();
       if (kind == TK_COMMENT) insertMarkup(OP_COMMENT, parent);
       else insertMarkup(OP_PI, parent);
       return;
@@ -1979,6 +2094,8 @@ function lowerAtom(a: i32): i32 {
   return a;
 }
 
+// Pops to the topmost foreign element with the tag's name if no HTML element is above it, as the spec's walk down
+// the stack does, else processes the tag as HTML content.
 function foreignEnd(): void {
   let a = getI32(T_ATOM);
   if (a == A_BR || a == A_P) {
@@ -1986,28 +2103,15 @@ function foreignEnd(): void {
     end();
     return;
   }
-  let nameOff = getI32(T_NAME_OFF);
-  let nameLen = getI32(T_NAME_LEN);
-  var i = depth() - 1;
-  while (true) {
-    if (i == 0) return;
-    let n = openAt(i);
-    let q = qOf(n);
-    var same = false;
-    let na = q & 0xffff;
-    if (a != 0) same = na != 0 && lowerAtom(na) == a;
-    else same = na == 0 && getI32(node(n) + N_NLEN) == nameLen &&
-      sameBytes(inBase + getI32(node(n) + N_NAME), inBase + nameOff, nameLen);
-    if (same) {
-      popTo(i);
-      return;
-    }
-    i = i - 1;
-    if ((qOf(openAt(i)) >> 16) == NS_HTML) {
-      end();
-      return;
-    }
+  if (topSlot == 0) return;
+  let key = tagKey(1);
+  var m = -1;
+  if (key >= 0) m = keyTop(key);
+  if (m > getI32(H_HTML)) {
+    popTo(m);
+    return;
   }
+  end();
 }
 
 // Sets up the next parse: context 0 parses a document, otherwise a fragment in the context element with that atom
@@ -2032,9 +2136,7 @@ export function treeInitialState(): i32 {
 export function treeBegin(): void {
   oplogBegin();
   templates = 0;
-  unkeyed = 0;
-  indexStale = true;
-  freshIndex();
+  stackBegin();
   headPtr = -1;
   formPtr = -1;
   framesetOk = true;
@@ -2142,7 +2244,7 @@ export function treeEOF(): void {
 
 // The adjusted current node is in foreign content, where CDATA sections are allowed.
 export function treeCdataAllowed(): i32 {
-  if (depth() == 0 || (acnQ() >> 16) == NS_HTML) return 0;
+  if (topSlot < 0 || (acnQ() >> 16) == NS_HTML) return 0;
   return 1;
 }
 

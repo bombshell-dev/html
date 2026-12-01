@@ -14,9 +14,10 @@ export const ENT_BASE = ATOM_END; // entities.mjs
 export const ENT_END = ENT_BASE + 40960;
 export const TREE_BASE = ENT_END; // tree.mjs: DOCTYPE quirks prefixes and other strings tree construction compares
 export const TREE_END = TREE_BASE + 4096;
-// 4 KiB of zeroed memory: tree construction's index of the stack of open elements by atom (engine/tree.zena).
+// Zeroed memory for tree construction's indexes (engine/tree.zena): the topmost open element per HTML atom, per
+// foreign lowercase atom, and per element class, then the newest active formatting element per atom.
 export const KEY_BASE = TREE_END;
-export const KEY_SLOTS = 1024;
+export const KEY_SLOTS = 3584;
 export const DATA_END = KEY_BASE + 4 * KEY_SLOTS;
 
 /** A generator's input or output broke one of its invariants. */

@@ -40,7 +40,10 @@ export let R_OPEN: i32 = 4;
 export let R_AFE: i32 = 5;
 export let R_TMPL: i32 = 6;
 export let R_PEND: i32 = 7;
-export let R_OUT: i32 = 8;
+// Interned names (engine/names.zena): records, then their hash index.
+export let R_NREC: i32 = 8;
+export let R_NIDX: i32 = 9;
+export let R_OUT: i32 = 10;
 
 export var inBase: i32 = 0;
 var inCap: i32 = 0;

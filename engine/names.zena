@@ -1,0 +1,113 @@
+// Interned names: one record per distinct byte string, found by hash, so a lookup by a name that is not an atom
+// costs its length instead of a scan. Records are append-only, so a record's index is stable for the parse; the hash
+// index holds record index + 1 per slot (0: empty) at a power-of-two size and is rebuilt when half full. Both regions
+// are emptied by token.zena's layout, which makes the table empty for the next parse.
+//
+// The hash is fixed (FNV-1a), so input crafted to collide degrades lookups to linear probing.
+import { getU8, getI32, setI32 } from './mem.zena';
+import { regPush, regBase, regLen, regSetLen, inBase, R_NREC, R_NIDX } from './token.zena';
+
+// A record: the name's offset from inBase and length, its hash, and fields its users own.
+// NR_SIZE is 32: callers shift by 5.
+let NR_SIZE: i32 = 32;
+let NR_OFF: i32 = 0;
+let NR_LEN: i32 = 4;
+let NR_HASH: i32 = 8;
+// The topmost open element with this name per key space (engine/tree.zena), as a stack slot or -1.
+export let NR_HEAD: i32 = 12;
+// The tokenizer's mark: the tag whose attributes include this name.
+export let NR_TAG: i32 = 20;
+// Tree construction's marks.
+export let NR_MARK: i32 = 24;
+export let NR_AUX: i32 = 28;
+
+export function nameRec(r: i32): i32 {
+  return regBase(R_NREC) + r * NR_SIZE;
+}
+
+export function nameHash(p: i32, n: i32): i32 {
+  var h = -2128831035;
+  var i = 0;
+  while (i < n) {
+    h = (h ^ getU8(p + i)) * 16777619;
+    i = i + 1;
+  }
+  return h;
+}
+
+function sameName(r: i32, p: i32, n: i32): boolean {
+  let e = nameRec(r);
+  if (getI32(e + NR_LEN) != n) return false;
+  let q = inBase + getI32(e + NR_OFF);
+  var i = 0;
+  while (i < n) {
+    if (getU8(q + i) != getU8(p + i)) return false;
+    i = i + 1;
+  }
+  return true;
+}
+
+// The index slot holding the record for the n bytes at p with hash h, or the empty slot where it would go.
+function probe(p: i32, n: i32, h: i32): i32 {
+  let mask = (regLen(R_NIDX) >> 2) - 1;
+  var i = h & mask;
+  while (true) {
+    let v = getI32(regBase(R_NIDX) + i * 4);
+    if (v == 0) return i;
+    let r = v - 1;
+    if (getI32(nameRec(r) + NR_HASH) == h && sameName(r, p, n)) return i;
+    i = (i + 1) & mask;
+  }
+}
+
+// The record of the n bytes at address p, or -1.
+export function nameFind(p: i32, n: i32): i32 {
+  if (regLen(R_NIDX) == 0) return -1;
+  return getI32(regBase(R_NIDX) + probe(p, n, nameHash(p, n)) * 4) - 1;
+}
+
+function rebuild(slots: i32): void {
+  regSetLen(R_NIDX, 0);
+  let b = regPush(R_NIDX, slots * 4);
+  var i = 0;
+  while (i < slots) {
+    setI32(b + i * 4, 0);
+    i = i + 1;
+  }
+  let mask = slots - 1;
+  let count = regLen(R_NREC) >> 5;
+  var r = 0;
+  while (r < count) {
+    var s = getI32(nameRec(r) + NR_HASH) & mask;
+    while (getI32(regBase(R_NIDX) + s * 4) != 0) s = (s + 1) & mask;
+    setI32(regBase(R_NIDX) + s * 4, r + 1);
+    r = r + 1;
+  }
+}
+
+// The record of the n bytes at inBase + off, created if new.
+export function nameIntern(off: i32, n: i32): i32 {
+  let slots = regLen(R_NIDX) >> 2;
+  let count = regLen(R_NREC) >> 5;
+  if ((count + 1) * 2 > slots) {
+    var size = 64;
+    while (size < (count + 1) * 4) size = size * 2;
+    rebuild(size);
+  }
+  let p = inBase + off;
+  let h = nameHash(p, n);
+  let s = probe(p, n, h);
+  let v = getI32(regBase(R_NIDX) + s * 4);
+  if (v != 0) return v - 1;
+  let e = regPush(R_NREC, NR_SIZE);
+  setI32(e + NR_OFF, off);
+  setI32(e + NR_LEN, n);
+  setI32(e + NR_HASH, h);
+  setI32(e + NR_HEAD, -1);
+  setI32(e + NR_HEAD + 4, -1);
+  setI32(e + NR_TAG, -1);
+  setI32(e + NR_MARK, -1);
+  setI32(e + NR_AUX, -1);
+  setI32(regBase(R_NIDX) + s * 4, count + 1);
+  return count;
+}
