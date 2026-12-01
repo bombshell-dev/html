@@ -120,7 +120,10 @@ export const cases: AdversarialCase[] = [
 	// Names crafted to collide in the unseeded FNV-1a hash (test/collisions.ts).
 	{ name: 'colliding custom tags', build: (n) => each(collidingNames(n), (s) => `<${s}>`) },
 	{ name: 'colliding ark values', build: (n) => each(collidingNames(n), (s) => `<b id=${s}>x`) },
-	{ name: 'colliding attribute names', build: (n) => `<div${each(collidingNames(n), (s) => ` ${s}`)}>` },
+	{
+		name: 'colliding attribute names',
+		build: (n) => `<div${each(collidingNames(n), (s) => ` ${s}`)}>`,
+	},
 	{ name: 'colliding html merges', build: (n) => each(collidingNames(n), (s) => `<html ${s}>`) },
 ];
 
@@ -148,7 +151,13 @@ const cpu = (): number => {
  * bandwidth shared with other processes) hits both, and keeps the best of up to `runs` of each. Stops early once the
  * ratio is clearly linear.
  */
-export function growth(c: AdversarialCase, n: number, run: (html: string, context?: string) => void, runs = 5): Growth {
+export interface GrowthOptions {
+	n: number;
+	run: (html: string, context?: string) => void;
+	runs?: number;
+}
+
+export function growth(c: AdversarialCase, { n, run, runs = 5 }: GrowthOptions): Growth {
 	const small = c.build(n);
 	const large = c.build(n * SCALE);
 	const time = (html: string): number => {

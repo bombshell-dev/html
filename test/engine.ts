@@ -24,8 +24,8 @@ export interface RawRun {
 	fast: number;
 }
 
-const bytes = readFileSync(new URL('../build/html.wasm', import.meta.url));
-const wasm = new WebAssembly.Module(bytes);
+const htmlWasm = readFileSync(new URL('../build/html.wasm', import.meta.url));
+const wasm = new WebAssembly.Module(htmlWasm);
 const encoder = new TextEncoder();
 
 export function rawEngine(seed?: Int32Array, module: WebAssembly.Module = wasm): RawExports {
@@ -47,18 +47,25 @@ export function contextOf(x: RawExports, spec: string): [number, number] {
 }
 
 export interface RawOptions {
+	html: string | Uint8Array;
 	context?: string;
 	flags?: number;
 	maxNodes?: number;
 	maxLog?: number;
 }
 
-export function rawParse(x: RawExports, input: string | Uint8Array, o: RawOptions = {}): RawRun {
-	const bytes = typeof input === 'string' ? encoder.encode(input) : input;
+export function rawParse(x: RawExports, o: RawOptions): RawRun {
+	const bytes = typeof o.html === 'string' ? encoder.encode(o.html) : o.html;
 	const base = x.inbuf(bytes.length);
 	new Uint8Array(x.memory.buffer, base, bytes.length).set(bytes);
 	const [context, flags] = contextOf(x, o.context ?? '');
-	const status = x.parse(bytes.length, context, flags | (o.flags ?? 0), o.maxNodes ?? 0, o.maxLog ?? 0);
+	const status = x.parse(
+		bytes.length,
+		context,
+		flags | (o.flags ?? 0),
+		o.maxNodes ?? 0,
+		o.maxLog ?? 0,
+	);
 	const log = x.log();
 	return {
 		status,
@@ -97,8 +104,15 @@ function readLeb(b: Uint8Array, at: number): [number, number] {
 	}
 }
 
+/** capMemory was given bytes without a memory section. */
+export class NoMemoryError extends Error {
+	constructor() {
+		super('the module has no memory section');
+	}
+}
+
 /** A module's bytes with its memory capped at `extra` pages past its initial size, so memory.grow fails. */
-export function capMemory(bytes: Uint8Array, extra: number): Uint8Array {
+export function capMemory(bytes: Uint8Array, extra: number): Uint8Array<ArrayBuffer> {
 	let at = 8;
 	while (at < bytes.length) {
 		const id = bytes[at]!;
@@ -117,14 +131,14 @@ export function capMemory(bytes: Uint8Array, extra: number): Uint8Array {
 		}
 		at = body + size;
 	}
-	throw new Error('the module has no memory section');
+	throw new NoMemoryError();
 }
 
 const capped = new Map<number, WebAssembly.Module>();
 export function cappedModule(extra: number): WebAssembly.Module {
 	let m = capped.get(extra);
 	if (!m) {
-		m = new WebAssembly.Module(capMemory(bytes, extra));
+		m = new WebAssembly.Module(capMemory(htmlWasm, extra));
 		capped.set(extra, m);
 	}
 	return m;

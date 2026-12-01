@@ -13,17 +13,23 @@ const rotl = (a: Word, r: number): Word => {
 	const [lo, hi] = a;
 	return [((lo << r) | (hi >>> (32 - r))) >>> 0, ((hi << r) | (lo >>> (32 - r))) >>> 0];
 };
-const word = (b: Uint8Array, at: number, n = 8): Word => {
+// The little-endian word of up to 8 bytes.
+const word = (b: Uint8Array): Word => {
 	let lo = 0;
 	let hi = 0;
-	for (let j = 0; j < n; j++) {
-		if (j < 4) lo |= b[at + j]! << (8 * j);
-		else hi |= b[at + j]! << (8 * (j - 4));
+	for (let j = 0; j < b.length; j++) {
+		if (j < 4) lo |= b[j]! << (8 * j);
+		else hi |= b[j]! << (8 * (j - 4));
 	}
 	return [lo >>> 0, hi >>> 0];
 };
 
-export function sip(key: Int32Array, bytes: Uint8Array, tweak: Word = [0, 0]): Word {
+export interface Message {
+	bytes: Uint8Array;
+	tweak?: Word;
+}
+
+export function sip(key: Int32Array, { bytes, tweak = [0, 0] }: Message): Word {
 	const k0: Word = [key[0]! >>> 0, key[1]! >>> 0];
 	const k1: Word = [key[2]! >>> 0, key[3]! >>> 0];
 	let v0 = xor(k0, [0x70736575, 0x736f6d65]);
@@ -49,8 +55,8 @@ export function sip(key: Int32Array, bytes: Uint8Array, tweak: Word = [0, 0]): W
 	};
 	absorb(tweak);
 	const full = bytes.length >> 3;
-	for (let k = 0; k < full; k++) absorb(word(bytes, k * 8));
-	const tail = word(bytes, full * 8, bytes.length & 7);
+	for (let k = 0; k < full; k++) absorb(word(bytes.subarray(k * 8, k * 8 + 8)));
+	const tail = word(bytes.subarray(full * 8));
 	absorb([tail[0], (tail[1] | (((bytes.length + 8) & 255) << 24)) >>> 0]);
 	v2 = xor(v2, [0xff, 0]);
 	round();

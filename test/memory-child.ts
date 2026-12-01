@@ -15,7 +15,7 @@ const root = new URL('../', import.meta.url);
 const largest = readdirSync(new URL('vendor/corpus/', root))
 	.filter((f) => f.endsWith('.html'))
 	.map((f) => readFileSync(new URL(`vendor/corpus/${f}`, root), 'utf8'))
-	.sort((a, b) => b.length - a.length)[0]!
+	.toSorted((a, b) => b.length - a.length)[0]!
 	.replace(/[^\0-\x7f]/g, '?');
 
 function attempt(html: string): string {
@@ -29,5 +29,9 @@ function attempt(html: string): string {
 
 const small = (): string => JSON.stringify([...parse('<p>a<b>b</b></p>', { context: 'div' }).ops]);
 const before = small();
-const results = [attempt(largest), attempt('<p>x</p>'.repeat(200_000)), attempt('é'.repeat(3_000_000))];
-console.log(JSON.stringify({ results, recovered: small() === before }));
+const results = [
+	attempt(largest),
+	attempt('<p>x</p>'.repeat(200_000)),
+	attempt('é'.repeat(3_000_000)),
+];
+console.info(JSON.stringify({ results, recovered: small() === before }));

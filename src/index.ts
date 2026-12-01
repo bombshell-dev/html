@@ -185,9 +185,21 @@ export class LimitError extends Error {
 	}
 }
 
+const MAX_I32 = 0x7fffffff;
+
+/** A `ParseOptions.limits` value is not an integer from 1 to 2^31 - 1. */
+export class InvalidLimitError extends RangeError {
+	readonly limit: keyof ParseLimits;
+	readonly value: number;
+	constructor(limit: keyof ParseLimits, value: number) {
+		super(`limits.${limit} must be an integer from 1 to ${MAX_I32}, not ${value}`);
+		this.limit = limit;
+		this.value = value;
+	}
+}
+
 // parse()'s statuses (wit/html.wit).
 const Status = { ok: 0, memory: 1, nodes: 2, log: 3, input: 4 } as const;
-const MAX_I32 = 0x7fffffff;
 
 let engine: Exports | undefined;
 const atomNames: string[] = [];
@@ -260,11 +272,10 @@ export function parseBytes(html: Uint8Array, options: ParseOptions = {}): OpLog 
 }
 
 // A limit as the engine takes it: 0 for none.
-function limit(max: number | undefined): number {
+function limitArg(name: keyof ParseLimits, limits: ParseLimits | undefined): number {
+	const max = limits?.[name];
 	if (max === undefined) return 0;
-	if (!Number.isInteger(max) || max < 1 || max > MAX_I32) {
-		throw new RangeError(`a parse limit must be an integer from 1 to ${MAX_I32}, not ${max}`);
-	}
+	if (!Number.isInteger(max) || max < 1 || max > MAX_I32) throw new InvalidLimitError(name, max);
 	return max;
 }
 
@@ -284,8 +295,8 @@ function run(len: number, options: ParseOptions): OpLog {
 	if (options.context !== undefined) [context, flags] = contextArgs(x, options.context);
 	if (options.scripting) flags |= FLAG.scripting;
 	if (options.fastPath === false) flags |= FLAG.full;
-	const nodes = limit(options.limits?.nodes);
-	const logBytes = limit(options.limits?.logBytes);
+	const nodes = limitArg('nodes', options.limits);
+	const logBytes = limitArg('logBytes', options.limits);
 	const status = x.parse(len, context, flags, nodes, logBytes);
 	if (status === Status.nodes) throw new LimitError('nodes', nodes);
 	if (status === Status.log) throw new LimitError('logBytes', logBytes);

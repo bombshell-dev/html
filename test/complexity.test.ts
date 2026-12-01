@@ -12,8 +12,11 @@ const CEILING_MS = 2000;
 describe('adversarial input parses in linear time', () => {
 	for (const c of cases) {
 		it(c.name, () => {
-			const g = growth(c, N, (html, context) => {
-				parse(html, context === undefined ? {} : { context });
+			const g = growth(c, {
+				n: N,
+				run: (html, context) => {
+					parse(html, context === undefined ? {} : { context });
+				},
 			});
 			const at = `${g.small.toFixed(2)} ms at ${N}, ${g.large.toFixed(2)} ms at ${N * SCALE}`;
 			expect(g.ratio, at).toBeLessThan(MAX_RATIO);

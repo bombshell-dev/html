@@ -2,7 +2,6 @@
 // Usage: node scripts/fuzz.ts [--iterations N] [--seed S] [--minutes M] [--only I] [--scale P] [--out DIR]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { rawEngine, rawParse, sameRun } from '../test/engine.ts';
 import { caseAt, fuzz, minimize, type FuzzFailure, type FuzzStats } from '../test/fuzz.ts';
 
@@ -17,7 +16,7 @@ const minutes = flag('--minutes', Infinity);
 const only = args.includes('--only') ? flag('--only', 0) : undefined;
 const scaleRate = flag('--scale', 0.002);
 const outIndex = args.indexOf('--out');
-const out = outIndex < 0 ? join(tmpdir(), 'html-fuzz') : (args[outIndex + 1] as string);
+const out = outIndex < 0 ? `${tmpdir()}/html-fuzz` : (args[outIndex + 1] as string);
 
 const start = performance.now();
 const line = (s: FuzzStats): string => {
@@ -40,31 +39,33 @@ if (failures.length) mkdirSync(out, { recursive: true });
 // in a fresh instance (as a fragment parse or with the full builder), changes the failing input's log.
 function poisoner(f: FuzzFailure): number {
 	const o = { context: f.case.context, flags: f.case.flags };
-	const want = rawParse(rawEngine(), f.case.input, o);
+	const want = rawParse(rawEngine(), { html: f.case.input, ...o });
 	for (let i = 0; i < f.iteration; i++) {
 		const c = caseAt(seed, i);
 		for (const extra of [0, 128]) {
 			const x = rawEngine();
-			rawParse(x, c.input, { context: c.context, flags: c.flags | extra });
-			if (!sameRun(rawParse(x, f.case.input, o), want)) return i;
+			rawParse(x, { html: c.input, context: c.context, flags: c.flags | extra });
+			if (!sameRun(rawParse(x, { html: f.case.input, ...o }), want)) return i;
 		}
 	}
 	return -1;
 }
 
 for (const f of failures) {
-	console.error(`#${f.iteration} ${f.check}: ${f.detail} (minimizing ${f.case.input.length} bytes)`);
+	console.error(
+		`#${f.iteration} ${f.check}: ${f.detail} (minimizing ${f.case.input.length} bytes)`,
+	);
 	if (f.check === 'instance' || f.check === 'seed' || f.check === 'memory') {
 		const p = poisoner(f);
 		if (p >= 0) {
-			const file = join(out, `seed-${seed}-${f.iteration}-after-${p}.html`);
+			const file = `${out}/seed-${seed}-${f.iteration}-after-${p}.html`;
 			mkdirSync(out, { recursive: true });
 			writeFileSync(file, caseAt(seed, p).input);
 			console.error(`  depends on iteration ${p} parsed before it (${file})`);
 		}
 	}
 	const small = minimize(f);
-	const file = join(out, `seed-${seed}-${f.iteration}.html`);
+	const file = `${out}/seed-${seed}-${f.iteration}.html`;
 	writeFileSync(file, small.case.input);
 	console.error(
 		`  minimized to ${small.case.input.length} of ${f.case.input.length} bytes (${small.check}: ${small.detail}), context ${JSON.stringify(f.case.context)}, flags ${f.case.flags}\n  ${file}\n  rerun: node scripts/fuzz.ts --seed ${seed} --only ${f.iteration}`,

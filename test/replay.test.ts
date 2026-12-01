@@ -113,10 +113,10 @@ describe('log determinism', () => {
 	// A DOCTYPE without an identifier wrote the previous DOCTYPE's identifier offset next to its -1 length.
 	it('a missing DOCTYPE field does not depend on the previous parse', () => {
 		const html = '<!doctype html>';
-		const fresh = rawParse(rawEngine(), html);
+		const fresh = rawParse(rawEngine(), { html });
 		const x = rawEngine();
-		rawParse(x, '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "about:legacy">');
-		const after = rawParse(x, html);
+		rawParse(x, { html: '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "about:legacy">' });
+		const after = rawParse(x, { html });
 		expect([...after.ops]).toEqual([...fresh.ops]);
 		expect([...fresh.ops.subarray(0, 8)]).toEqual([4, 0, 10, 4, 0, -1, 0, -1]);
 	});
@@ -125,7 +125,7 @@ describe('log determinism', () => {
 	// moved the attribute records, and the value was written to where they had been. A fresh instance's error list
 	// holds 128 errors, so 200 NULs in one value cross it.
 	it('keeps an attribute value whose errors grow the error list', () => {
-		const run = rawParse(rawEngine(), `<a b=${'\0'.repeat(200)}>`, { context: 'div' });
+		const run = rawParse(rawEngine(), { html: `<a b=${'\0'.repeat(200)}>`, context: 'div' });
 		const log = { ops: run.ops, text: run.text, nodeCount: run.nodeCount, fragment: true };
 		const [root] = replay(log, new PlainSink());
 		expect(root!.children[0]!.attributes).toEqual([

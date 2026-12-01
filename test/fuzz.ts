@@ -10,7 +10,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { replay, type OpLog } from '../src/index.ts';
 import { PlainSink } from './dom.ts';
-import { cappedModule, rawEngine, rawParse, sameRun, type RawExports, type RawRun } from './engine.ts';
+import {
+	cappedModule,
+	rawEngine,
+	rawParse,
+	sameRun,
+	type RawExports,
+	type RawRun,
+} from './engine.ts';
 import { rng, subsetFragment, wptFragments } from './fragments.ts';
 
 const ST_MEMORY = 1;
@@ -66,7 +73,20 @@ const A_BODY = ATOM('body');
 const A_TEMPLATE = ATOM('template');
 
 // Ops (docs/op-log.md).
-const OP = { element: 1, text: 2, comment: 3, doctype: 4, pi: 5, content: 6, insert: 7, remove: 8, move: 9, append: 10, attrs: 11, quirks: 12 };
+const OP = {
+	element: 1,
+	text: 2,
+	comment: 3,
+	doctype: 4,
+	pi: 5,
+	content: 6,
+	insert: 7,
+	remove: 8,
+	move: 9,
+	append: 10,
+	attrs: 11,
+	quirks: 12,
+};
 const K_DOC = 0;
 const K_FRAG = 1;
 const K_EL = 2;
@@ -82,25 +102,35 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 	const children: number[][] = [[]];
 	let sawElement = false;
 	let sawQuirks = false;
-	const str = (off: number, len: number, missing = false): string | null => {
-		if (len === -1 && missing) return null;
-		if (len < 0 || off < 0 || off > text.length || len > text.length - off) return `string (${off}, ${len}) outside [0, ${text.length}]`;
+	const str = (off: number, len: number): string | null => {
+		if (len < 0 || off < 0 || off > text.length || len > text.length - off)
+			return `string (${off}, ${len}) outside [0, ${text.length}]`;
 		return null;
 	};
-	const node = (id: number): string | null => (id >= 0 && id < kind.length ? null : `node ${id} does not exist`);
+	// A DOCTYPE's missing name or identifier has length -1.
+	const optional = (off: number, len: number): string | null => (len === -1 ? null : str(off, len));
+	const node = (id: number): string | null =>
+		id >= 0 && id < kind.length ? null : `node ${id} does not exist`;
 	const container = (id: number): string | null =>
-		node(id) ?? (kind[id] === K_EL || kind[id] === K_DOC || kind[id] === K_FRAG ? null : `node ${id} cannot have children`);
+		node(id) ??
+		(kind[id] === K_EL || kind[id] === K_DOC || kind[id] === K_FRAG
+			? null
+			: `node ${id} cannot have children`);
 	const isAncestor = (a: number, b: number): boolean => {
 		for (let n = b; n >= 0; n = parent[n]!) if (n === a) return true;
 		return false;
 	};
-	const attach = (p: number, c: number, ref: number): string | null => {
+	const attach = (
+		c: number,
+		{ parent: p, ref }: { parent: number; ref: number },
+	): string | null => {
 		const bad = container(p) ?? node(c);
 		if (bad) return bad;
 		if (parent[c] !== -1) return `node ${c} is attached to ${parent[c]}`;
 		if (isAncestor(c, p)) return `inserting ${c} into ${p} makes a cycle`;
 		if (kind[p] === K_DOC && kind[c] === K_TEXT) return 'text under the document';
-		if (kind[p] === K_DOC && kind[c] === K_EL && children[p]!.some((x) => kind[x] === K_EL)) return 'second document element';
+		if (kind[p] === K_DOC && kind[c] === K_EL && children[p]!.some((x) => kind[x] === K_EL))
+			return 'second document element';
 		const list = children[p]!;
 		if (ref < 0) list.push(c);
 		else {
@@ -121,13 +151,13 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 		parent[c] = -1;
 		return null;
 	};
-	const create = (k: number, a: number, p: number): string | null => {
+	const create = (n: { kind: number; atom: number }, p: number): string | null => {
 		const id = kind.length;
-		kind.push(k);
-		atom.push(a);
+		kind.push(n.kind);
+		atom.push(n.atom);
 		parent.push(-1);
 		children.push([]);
-		return p === -1 ? null : attach(p, id, -1);
+		return p === -1 ? null : attach(id, { parent: p, ref: -1 });
 	};
 	const attrs = (at: number, n: number): string | null => {
 		for (let k = 0; k < n; k++) {
@@ -153,30 +183,48 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 			words = 6 + 5 * n;
 			if (!need(6) || n < 0 || !need(words)) bad = 'element record past the log';
 			else if (head >>> 8 > 2) bad = `bad element namespace ${head >>> 8}`;
-			else if (ops[i + 2]! < 0 || ops[i + 2]! > atomNames.length) bad = `bad element atom ${ops[i + 2]}`;
+			else if (ops[i + 2]! < 0 || ops[i + 2]! > atomNames.length)
+				bad = `bad element atom ${ops[i + 2]}`;
 			else if (ops[i + 2] === 0 && ops[i + 4]! <= 0) bad = 'element without a name';
-			else bad = str(ops[i + 3]!, ops[i + 4]!) ?? attrs(i + 6, n) ?? create(K_EL, ops[i + 2]! | ((head >>> 8) << 16), ops[i + 1]!);
+			else
+				bad =
+					str(ops[i + 3]!, ops[i + 4]!) ??
+					attrs(i + 6, n) ??
+					create({ kind: K_EL, atom: ops[i + 2]! | ((head >>> 8) << 16) }, ops[i + 1]!);
 			sawElement = true;
 		} else if (code === OP.text || code === OP.comment) {
 			words = 4;
-			bad = need(4) ? (str(ops[i + 2]!, ops[i + 3]!) ?? create(code === OP.text ? K_TEXT : K_OTHER, 0, ops[i + 1]!)) : 'record past the log';
+			bad = need(4)
+				? (str(ops[i + 2]!, ops[i + 3]!) ??
+					create({ kind: code === OP.text ? K_TEXT : K_OTHER, atom: 0 }, ops[i + 1]!))
+				: 'record past the log';
 		} else if (code === OP.doctype) {
 			words = 8;
 			bad = need(8)
-				? (str(ops[i + 2]!, ops[i + 3]!, true) ?? str(ops[i + 4]!, ops[i + 5]!, true) ?? str(ops[i + 6]!, ops[i + 7]!, true) ?? create(K_OTHER, 0, ops[i + 1]!))
+				? (optional(ops[i + 2]!, ops[i + 3]!) ??
+					optional(ops[i + 4]!, ops[i + 5]!) ??
+					optional(ops[i + 6]!, ops[i + 7]!) ??
+					create({ kind: K_OTHER, atom: 0 }, ops[i + 1]!))
 				: 'record past the log';
 		} else if (code === OP.pi) {
 			words = 6;
-			bad = need(6) ? (str(ops[i + 2]!, ops[i + 3]!) ?? str(ops[i + 4]!, ops[i + 5]!) ?? create(K_OTHER, 0, ops[i + 1]!)) : 'record past the log';
+			bad = need(6)
+				? (str(ops[i + 2]!, ops[i + 3]!) ??
+					str(ops[i + 4]!, ops[i + 5]!) ??
+					create({ kind: K_OTHER, atom: 0 }, ops[i + 1]!))
+				: 'record past the log';
 		} else if (code === OP.content) {
 			words = 2;
 			const t = ops[i + 1]!;
 			if (!need(2)) bad = 'record past the log';
-			else if (t !== kind.length - 1 || atom[t] !== A_TEMPLATE) bad = `template contents for node ${t}, not a template just created`;
-			else bad = create(K_FRAG, 0, -1);
+			else if (t !== kind.length - 1 || atom[t] !== A_TEMPLATE)
+				bad = `template contents for node ${t}, not a template just created`;
+			else bad = create({ kind: K_FRAG, atom: 0 }, -1);
 		} else if (code === OP.insert) {
 			words = 4;
-			bad = need(4) ? attach(ops[i + 1]!, ops[i + 2]!, ops[i + 3]!) : 'record past the log';
+			bad = need(4)
+				? attach(ops[i + 2]!, { parent: ops[i + 1]!, ref: ops[i + 3]! })
+				: 'record past the log';
 		} else if (code === OP.remove) {
 			words = 2;
 			bad = need(2) ? detach(ops[i + 1]!) : 'record past the log';
@@ -185,22 +233,28 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 			const from = ops[i + 1]!;
 			const to = ops[i + 2]!;
 			bad = need(3) ? (container(from) ?? container(to)) : 'record past the log';
-			if (!bad && isAncestor(from, to)) bad = `moving the children of ${from} into its descendant ${to}`;
-			if (!bad) for (const c of [...children[from]!]) bad ??= detach(c) ?? attach(to, c, -1);
+			if (!bad && isAncestor(from, to))
+				bad = `moving the children of ${from} into its descendant ${to}`;
+			if (!bad)
+				for (const c of children[from]!.slice())
+					bad ??= detach(c) ?? attach(c, { parent: to, ref: -1 });
 		} else if (code === OP.append) {
 			words = 4;
 			bad = need(4) ? (node(ops[i + 1]!) ?? str(ops[i + 2]!, ops[i + 3]!)) : 'record past the log';
-			if (!bad && kind[ops[i + 1]!] !== K_TEXT) bad = `appending text to node ${ops[i + 1]}, not a text node`;
+			if (!bad && kind[ops[i + 1]!] !== K_TEXT)
+				bad = `appending text to node ${ops[i + 1]}, not a text node`;
 		} else if (code === OP.attrs) {
 			const n = ops[i + 3]!;
 			words = 4 + 5 * n;
 			const el = ops[i + 1]!;
 			if (!need(4) || n < 1 || !need(words)) bad = 'add attributes record past the log or empty';
 			else bad = node(el) ?? attrs(i + 4, n);
-			if (!bad && atom[el] !== A_HTML && atom[el] !== A_BODY) bad = `adding attributes to node ${el}, not html or body`;
+			if (!bad && atom[el] !== A_HTML && atom[el] !== A_BODY)
+				bad = `adding attributes to node ${el}, not html or body`;
 		} else if (code === OP.quirks) {
 			words = 2;
-			if (sawQuirks || sawElement || fragment) bad = 'quirks mode twice, after an element, or in a fragment';
+			if (sawQuirks || sawElement || fragment)
+				bad = 'quirks mode twice, after an element, or in a fragment';
 			else if (ops[i + 1] !== 1 && ops[i + 1] !== 2) bad = `bad quirks mode ${ops[i + 1]}`;
 			sawQuirks = true;
 		} else {
@@ -209,7 +263,8 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 		if (bad) return `word ${i}: ${bad}`;
 		i += words;
 	}
-	if (kind.length !== run.nodeCount) return `log creates ${kind.length} nodes, nodeCount() is ${run.nodeCount}`;
+	if (kind.length !== run.nodeCount)
+		return `log creates ${kind.length} nodes, nodeCount() is ${run.nodeCount}`;
 	return null;
 }
 
@@ -217,7 +272,9 @@ export function validateLog(run: RawRun, fragment: boolean): string | null {
 
 const TAGS = [
 	...atomNames.filter((n) => !n.includes(':')),
-	...'table tr td th tbody thead tfoot caption colgroup col select option optgroup template svg math foreignObject desc title mi mo mn ms mtext annotation-xml p li dd dt a b i u s em strong font nobr form button frameset frame html body head script style textarea plaintext xmp iframe noembed noframes noscript image isindex input hr br img marquee object applet h1 h2 h3 h4 h5 h6 pre listing ruby rb rt rp rtc menu search hgroup div span ul ol dl'.split(' '),
+	...'table tr td th tbody thead tfoot caption colgroup col select option optgroup template svg math foreignObject desc title mi mo mn ms mtext annotation-xml p li dd dt a b i u s em strong font nobr form button frameset frame html body head script style textarea plaintext xmp iframe noembed noframes noscript image isindex input hr br img marquee object applet h1 h2 h3 h4 h5 h6 pre listing ruby rb rt rp rtc menu search hgroup div span ul ol dl'.split(
+		' ',
+	),
 	...'table tr td select option template svg math p li a b i nobr form button'.split(' '),
 	'x-a',
 	'x-b',
@@ -251,7 +308,22 @@ const ATTRS = [
 	'style',
 	'name',
 ];
-const VALUES = ['', 'x', 'text/html', 'application/xhtml+xml', 'hidden', 'red', '1', 'a b', '&amp;', '&notin;', '"', "'", '<p>', 'javascript:x'];
+const VALUES = [
+	'',
+	'x',
+	'text/html',
+	'application/xhtml+xml',
+	'hidden',
+	'red',
+	'1',
+	'a b',
+	'&amp;',
+	'&notin;',
+	'"',
+	"'",
+	'<p>',
+	'javascript:x',
+];
 const TEXTS = [
 	'x',
 	'hello',
@@ -372,7 +444,7 @@ function mutationSeeds(): Uint8Array[] {
 	const { fragment, body } = wptFragments();
 	seeds = [...fragment, ...body].map((f) => encoder.encode(f.html));
 	const dir = new URL('vendor/corpus/', root);
-	for (const f of readdirSync(dir).filter((f) => f.endsWith('.html'))) {
+	for (const f of readdirSync(dir).filter((name) => name.endsWith('.html'))) {
 		const doc = readFileSync(new URL(f, dir));
 		for (let at = 0; at < doc.length; at += 3001) seeds.push(doc.subarray(at, at + 4000));
 	}
@@ -396,7 +468,12 @@ function generate(r: () => number): FuzzCase {
 					if (chance(0.7)) {
 						const q = r();
 						const v = pick(VALUES);
-						s += q < 0.5 ? `="${v.replace(/"/g, '')}"` : q < 0.8 ? `='${v.replace(/'/g, '')}'` : `=${v.replace(/[\s>"'=<`]/g, '') || 'v'}`;
+						s +=
+							q < 0.5
+								? `="${v.replace(/"/g, '')}"`
+								: q < 0.8
+									? `='${v.replace(/'/g, '')}'`
+									: `=${v.replace(/[\s>"'=<`]/g, '') || 'v'}`;
 					}
 				}
 				s += chance(0.08) ? '/>' : '>';
@@ -419,7 +496,12 @@ function generate(r: () => number): FuzzCase {
 		for (let j = 0; j < n; j++) bytes[j] = chance(0.6) ? biased[int(biased.length)]! : int(256);
 		c = { kind: 'bytes', input: bytes, context: '', flags: 0 };
 	} else if (k < 0.6) {
-		c = { kind: 'soup', input: encoder.encode(soup(chance(0.8) ? int(60) : int(800))), context: '', flags: 0 };
+		c = {
+			kind: 'soup',
+			input: encoder.encode(soup(chance(0.8) ? int(60) : int(800))),
+			context: '',
+			flags: 0,
+		};
 	} else if (k < 0.9) {
 		const base = pick(mutationSeeds());
 		let b = Array.from(base);
@@ -470,9 +552,9 @@ const cpu = (): number => {
 	return (user + system) / 1000;
 };
 
-function timed(x: RawExports, c: FuzzCase, extra = 0): [RawRun, number] {
+function timed(x: RawExports, c: FuzzCase): [RawRun, number] {
 	const t = cpu();
-	const run = rawParse(x, c.input, { context: c.context, flags: c.flags | extra });
+	const run = rawParse(x, { html: c.input, context: c.context, flags: c.flags });
 	return [run, cpu() - t];
 }
 
@@ -488,7 +570,17 @@ interface Engines {
 	capped: RawExports[];
 }
 
-function checkCase(e: Engines, c: FuzzCase, r: () => number, stats: FuzzStats, scaleRate: number): void {
+/** What checking a case needs besides the case: instances, the iteration's PRNG, counters. */
+export interface Session {
+	engines: Engines;
+	r: () => number;
+	stats: FuzzStats;
+	/** Probability of a repetition probe per soup input. */
+	scaleRate: number;
+}
+
+function checkCase(session: Session, c: FuzzCase): void {
+	const { engines: e, r, stats } = session;
 	const fragment = c.context !== '';
 	let run: RawRun;
 	let ms: number;
@@ -510,30 +602,63 @@ function checkCase(e: Engines, c: FuzzCase, r: () => number, stats: FuzzStats, s
 		let best = ms;
 		for (let k = 0; k < 3; k++) best = Math.min(best, timed(e.main, c)[1]);
 		if (best > SLOW_FLOOR_MS && (best * 1e6) / units > SLOW_NS) {
-			throw new Check('slow', `${best.toFixed(1)} ms for ${units} units (${((best * 1e6) / units).toFixed(0)} ns each)`);
+			throw new Check(
+				'slow',
+				`${best.toFixed(1)} ms for ${units} units (${((best * 1e6) / units).toFixed(0)} ns each)`,
+			);
 		}
 		ms = best;
 	}
 	if (units >= 4096) stats.worstNsPerUnit = Math.max(stats.worstNsPerUnit, (ms * 1e6) / units);
 	if (fragment) {
 		if (run.fast === 1) stats.fastAccepted++;
-		const full = timed(e.main, c, FULL)[0];
-		if (!sameRun(run, full)) throw new Check('fast', `fast path result ${run.fast} gives a different log than the full builder`);
+		const full = timed(e.main, { ...c, flags: c.flags | FULL })[0];
+		if (!sameRun(run, full))
+			throw new Check(
+				'fast',
+				`fast path result ${run.fast} gives a different log than the full builder`,
+			);
 	}
-	if (r() < 0.05 && !sameRun(run, timed(e.other, c)[0])) throw new Check('seed', 'another seed gives a different log');
-	if (r() < 0.02 && !sameRun(run, timed(rawEngine(), c)[0])) throw new Check('instance', 'a fresh instance gives a different log');
+	if (r() < 0.05 && !sameRun(run, timed(e.other, c)[0]))
+		throw new Check('seed', 'another seed gives a different log');
+	if (r() < 0.02 && !sameRun(run, timed(rawEngine(), c)[0]))
+		throw new Check('instance', 'a fresh instance gives a different log');
 	if (r() < 0.06 && run.nodeCount > 2) {
 		const max = 1 + Math.floor(r() * (run.nodeCount - 2));
-		const stopped = rawParse(e.main, c.input, { context: c.context, flags: c.flags, maxNodes: max });
-		if (stopped.status !== ST_NODES) throw new Check('budget', `node budget ${max} of ${run.nodeCount - 1} gave status ${stopped.status}`);
-		const within = rawParse(e.main, c.input, { context: c.context, flags: c.flags, maxNodes: run.nodeCount - 1 });
-		if (!sameRun(run, within)) throw new Check('budget', 'a node budget the parse stays within changed its log');
+		const stopped = rawParse(e.main, {
+			html: c.input,
+			context: c.context,
+			flags: c.flags,
+			maxNodes: max,
+		});
+		if (stopped.status !== ST_NODES)
+			throw new Check(
+				'budget',
+				`node budget ${max} of ${run.nodeCount - 1} gave status ${stopped.status}`,
+			);
+		const within = rawParse(e.main, {
+			html: c.input,
+			context: c.context,
+			flags: c.flags,
+			maxNodes: run.nodeCount - 1,
+		});
+		if (!sameRun(run, within))
+			throw new Check('budget', 'a node budget the parse stays within changed its log');
 		stats.budgetStops++;
 	}
 	if (r() < 0.04 && run.ops.length > 2) {
 		const max = 4 + Math.floor(r() * (run.ops.length * 4 - 5));
-		const stopped = rawParse(e.main, c.input, { context: c.context, flags: c.flags | FULL, maxLog: max });
-		if (stopped.status !== ST_LOG) throw new Check('budget', `log budget ${max} of ${run.ops.length * 4} gave status ${stopped.status}`);
+		const stopped = rawParse(e.main, {
+			html: c.input,
+			context: c.context,
+			flags: c.flags | FULL,
+			maxLog: max,
+		});
+		if (stopped.status !== ST_LOG)
+			throw new Check(
+				'budget',
+				`log budget ${max} of ${run.ops.length * 4} gave status ${stopped.status}`,
+			);
 		stats.budgetStops++;
 	}
 	if (r() < 0.03) {
@@ -546,14 +671,16 @@ function checkCase(e: Engines, c: FuzzCase, r: () => number, stats: FuzzStats, s
 			throw new Check('trap', `capped memory: ${String(err)}`);
 		}
 		if (capped.status === ST_MEMORY) stats.memoryStops++;
-		else if (!sameRun(run, capped)) throw new Check('memory', `capped memory gave status ${capped.status} or a different log`);
+		else if (!sameRun(run, capped))
+			throw new Check('memory', `capped memory gave status ${capped.status} or a different log`);
 	}
-	if (c.kind === 'soup' && r() < scaleRate) scaleProbe(e.main, c, stats);
+	if (c.kind === 'soup' && r() < session.scaleRate) scaleProbe(session, c);
 }
 
 // Times the input repeated m and 8m times, sized to about 40 KB and 320 KB. Work per unit (input and log bytes)
 // must stay within 3x, as linear time gives 1x and the quadratic paths found so far gave 8x and more.
-function scaleProbe(x: RawExports, c: FuzzCase, stats: FuzzStats): void {
+function scaleProbe(session: Session, c: FuzzCase): void {
+	const x = session.engines.main;
 	if (c.input.length === 0) return;
 	const m = Math.max(1, Math.round(40_000 / c.input.length));
 	const rate = (times: number): number => {
@@ -570,12 +697,16 @@ function scaleProbe(x: RawExports, c: FuzzCase, stats: FuzzStats): void {
 		}
 		return Math.max(best, 0.05) / units;
 	};
-	stats.scaleProbes++;
+	session.stats.scaleProbes++;
 	const small = rate(m);
 	const large = rate(8 * m);
 	if (small > 0 && large / small > 3) {
 		const again = rate(8 * m) / rate(m);
-		if (again > 3) throw new Check('scale', `work per unit grew ${again.toFixed(1)}x from ${m} to ${8 * m} repetitions`);
+		if (again > 3)
+			throw new Check(
+				'scale',
+				`work per unit grew ${again.toFixed(1)}x from ${m} to ${8 * m} repetitions`,
+			);
 	}
 }
 
@@ -596,13 +727,19 @@ export function createEngines(): Engines {
 }
 
 /** Runs one case through every check. Returns the failure, or null. */
-export function runCase(e: Engines, c: FuzzCase, r: () => number, stats: FuzzStats, scaleRate = 0): FuzzFailure | null {
+export function runCase(session: Session, c: FuzzCase): FuzzFailure | null {
 	try {
-		checkCase(e, c, r, stats, scaleRate);
+		checkCase(session, c);
 		return null;
 	} catch (err) {
-		if (err instanceof Check) return { iteration: -1, check: err.check, detail: err.message, case: c };
-		return { iteration: -1, check: 'harness', detail: String((err as Error).stack ?? err), case: c };
+		if (err instanceof Check)
+			return { iteration: -1, check: err.check, detail: err.message, case: c };
+		return {
+			iteration: -1,
+			check: 'harness',
+			detail: String((err as Error).stack ?? err),
+			case: c,
+		};
 	}
 }
 
@@ -619,7 +756,7 @@ export function fuzz(o: FuzzOptions): { stats: FuzzStats; failures: FuzzFailure[
 		stats.iterations++;
 		stats.bytes += c.input.length;
 		stats.kinds[c.kind]++;
-		const f = runCase(e, c, r, stats, o.scaleRate ?? 0);
+		const f = runCase({ engines: e, r, stats, scaleRate: o.scaleRate ?? 0 }, c);
 		if (f) {
 			failures.push({ ...f, iteration: i });
 			// A failure may leave an instance in any state; later iterations start from fresh ones.
@@ -637,12 +774,18 @@ export function fuzz(o: FuzzOptions): { stats: FuzzStats; failures: FuzzFailure[
 export function minimize(f: FuzzFailure): FuzzFailure {
 	let best = f;
 	const fails = (input: Uint8Array): FuzzFailure | null => {
-		const got = runCase(createEngines(), { ...f.case, input }, () => 0, fuzzStats());
+		const got = runCase(
+			{ engines: createEngines(), r: () => 0, stats: fuzzStats(), scaleRate: 0 },
+			{ ...f.case, input },
+		);
 		return got && got.check === f.check ? { ...got, iteration: f.iteration } : null;
 	};
 	for (let size = best.case.input.length >> 1; size >= 1; size >>= 1) {
-		for (let at = 0; at + size <= best.case.input.length; ) {
-			const input = new Uint8Array([...best.case.input.subarray(0, at), ...best.case.input.subarray(at + size)]);
+		for (let at = 0; at + size <= best.case.input.length;) {
+			const input = new Uint8Array([
+				...best.case.input.subarray(0, at),
+				...best.case.input.subarray(at + size),
+			]);
 			const got = fails(input);
 			if (got) best = got;
 			else at += size;
