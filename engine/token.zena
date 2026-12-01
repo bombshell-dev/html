@@ -25,6 +25,8 @@ export let S_RAWTEXT: i32 = 2;
 export let S_SCRIPT: i32 = 3;
 export let S_PLAINTEXT: i32 = 4;
 export let S_CDATA: i32 = 5;
+// Stops the tokenizer: tokenize returns 1 without reaching EOF (the fast path's bail, engine/fast.zena).
+export let S_STOP: i32 = 6;
 
 // An attribute record in R_ATTR: atom, name offset, name length, value offset, value length.
 export let ATTR_SIZE: i32 = 20;

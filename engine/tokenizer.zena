@@ -19,7 +19,7 @@ import {
 } from './layout.zena';
 import {
   scan, scanInputErrors, err, errFinish, regPush, regBase, regClear, layout, inBase, R_ATTR, ATTR_SIZE,
-  S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
+  S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT, S_STOP,
 } from './token.zena';
 import { atomAt } from './atoms.zena';
 import { nameIntern, nameRec, NR_TAG } from './names.zena';
@@ -225,7 +225,8 @@ export function arenaEnd(): i32 {
 }
 
 // Runs the tokenizer over len bytes of input at inBase, starting in state, until EOF. The last start tag (for the
-// appropriate end tag check) starts as the lastLen bytes at last, or none when lastLen < 0.
+// appropriate end tag check) starts as the lastLen bytes at last, or none when lastLen < 0. Returns 0 at EOF, 1 when
+// a tag hook returned S_STOP.
 export function tokenize(len: i32, state: i32, last: i32, lastLength: i32): i32 {
   base = inBase;
   end = base + len;
@@ -251,6 +252,7 @@ export function tokenize(len: i32, state: i32, last: i32, lastLength: i32): i32 
 
 function resume(state: i32, p: i32): i32 {
   if (state == S_DATA) tail return sData(p);
+  if (state == S_STOP) return 1;
   if (state == S_RCDATA) tail return sRcdata(p);
   if (state == S_RAWTEXT) tail return sRawtext(p);
   if (state == S_SCRIPT) tail return sScript(p);
