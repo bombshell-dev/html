@@ -105,4 +105,13 @@ export const cases: AdversarialCase[] = [
 	{ name: 'body merges', build: (n) => times(n, (i) => `<body a${i}>`) },
 	{ name: 'html merge wide', build: (n) => rep(`<html${attrs(n >> 1)}>`, 2) },
 	{ name: 'svg attributes', build: (n) => `<svg${attrs(n, 'viewbox')}>` },
+	{ name: 'unclosed tags', build: (n) => rep('<div', n) },
+	// The tokenizer.
+	{ name: 'comment dashes', build: (n) => `<!--${rep('--!', n)}-->` },
+	{ name: 'character references', build: (n) => rep('&amp;&noti&#x41;&#0;', n >> 2) },
+	{ name: 'long numeric reference', build: (n) => `&#x${rep('0', n)}41;` },
+	{ name: 'script escapes', build: (n) => `<script>${rep('<!--<script>', n)}</script>` },
+	{ name: 'rawtext near end tags', build: (n) => `<textarea>${rep('</textare', n)}</textarea>` },
+	{ name: 'long attribute value', build: (n) => `<div a="${rep('x&amp;', n)}">` },
+	{ name: 'cdata brackets', build: (n) => `<svg><![CDATA[${rep(']]', n)}]]>` },
 ];
