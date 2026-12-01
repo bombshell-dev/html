@@ -1,6 +1,6 @@
 // Inputs that drive one tree construction loop as hard as the input's size allows. Each builds a document (or a
 // fragment in `context`) of size proportional to n, so parse time should grow linearly in n. scripts/adversarial.ts
-// times them at two sizes; test/complexity.test.ts bounds them so a reintroduced quadratic fails CI.
+// times them at two sizes; test/complexity.test.ts checks their growth so a reintroduced quadratic fails CI.
 
 import { collidingNames } from './collisions.ts';
 
@@ -123,3 +123,47 @@ export const cases: AdversarialCase[] = [
 	{ name: 'colliding attribute names', build: (n) => `<div${each(collidingNames(n), (s) => ` ${s}`)}>` },
 	{ name: 'colliding html merges', build: (n) => each(collidingNames(n), (s) => `<html ${s}>`) },
 ];
+
+export interface Growth {
+	/** Best CPU time at n and at 8n, in ms. */
+	small: number;
+	large: number;
+	/** large / small, with small floored at FLOOR_MS so timer resolution cannot inflate it. */
+	ratio: number;
+}
+
+/** The input grows this much between the two sizes. Linear time gives a ratio near 8, quadratic near 64. */
+export const SCALE = 8;
+const FLOOR_MS = 0.25;
+
+// The main thread's CPU time in ms: unlike wall time, it does not count the time other processes take the core.
+// Node before 23.9 lacks threadCpuUsage; the process's CPU time also counts V8's helper threads.
+const cpu = (): number => {
+	const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage();
+	return (user + system) / 1000;
+};
+
+/**
+ * Times case c at n and SCALE * n in CPU time, alternating the two sizes so what load still costs (cache and memory
+ * bandwidth shared with other processes) hits both, and keeps the best of up to `runs` of each. Stops early once the
+ * ratio is clearly linear.
+ */
+export function growth(c: AdversarialCase, n: number, run: (html: string, context?: string) => void, runs = 5): Growth {
+	const small = c.build(n);
+	const large = c.build(n * SCALE);
+	const time = (html: string): number => {
+		const t = cpu();
+		run(html, c.context);
+		return cpu() - t;
+	};
+	time(small);
+	time(large);
+	let s = Infinity;
+	let l = Infinity;
+	for (let k = 0; k < runs; k++) {
+		s = Math.min(s, time(small));
+		l = Math.min(l, time(large));
+		if (l / Math.max(s, FLOOR_MS) < 1.5 * SCALE) break;
+	}
+	return { small: s, large: l, ratio: l / Math.max(s, FLOOR_MS) };
+}
