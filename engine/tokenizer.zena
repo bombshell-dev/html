@@ -22,6 +22,7 @@ import {
   S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
 } from './token.zena';
 import { atomAt } from './atoms.zena';
+import { nameIntern, nameRec, NR_TAG } from './names.zena';
 import { entMatch, entCp1, entCp2 } from './entities.zena';
 import {
   E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, E_ABRUPT_DOCTYPE_PUBLIC_IDENTIFIER, E_ABRUPT_DOCTYPE_SYSTEM_IDENTIFIER,
@@ -716,18 +717,11 @@ function sAttrName(p: i32): i32 {
 function attrNameDone(q: i32): void {
   let atom = atomAt(bs, bl);
   let n = getI32(T_ATTR_COUNT);
-  var a = regBase(R_ATTR);
-  var i = 0;
-  while (i < n) {
-    let other = getI32(a);
-    if (other == atom && (atom != 0 || sameBytes(a))) {
-      error(E_DUPLICATE_ATTRIBUTE, q);
-      attr = 0;
-      bBegin();
-      return;
-    }
-    a = a + ATTR_SIZE;
-    i = i + 1;
+  if (duplicateAttr(atom, n)) {
+    error(E_DUPLICATE_ATTRIBUTE, q);
+    attr = 0;
+    bBegin();
+    return;
   }
   attr = regPush(R_ATTR, ATTR_SIZE);
   setI32(T_ATTR_COUNT, n + 1);
@@ -737,6 +731,38 @@ function attrNameDone(q: i32): void {
   setI32(attr + 12, 0);
   setI32(attr + 16, 0);
   bBegin();
+}
+
+// Past this many attributes, a tag finds duplicates through the names table instead of comparing every pair.
+let ATTR_SCAN_MAX: i32 = 8;
+// Marks the names of the current tag's attributes in the names table.
+var attrStamp: i32 = 0;
+
+// Whether the builder's name (atom: its atom) is among the n attributes already on the tag.
+function duplicateAttr(atom: i32, n: i32): boolean {
+  if (n < ATTR_SCAN_MAX) {
+    var a = regBase(R_ATTR);
+    var i = 0;
+    while (i < n) {
+      if (getI32(a) == atom && (atom != 0 || sameBytes(a))) return true;
+      a = a + ATTR_SIZE;
+      i = i + 1;
+    }
+    return false;
+  }
+  if (n == ATTR_SCAN_MAX) {
+    attrStamp = attrStamp + 1;
+    var i = 0;
+    while (i < n) {
+      let a = regBase(R_ATTR) + i * ATTR_SIZE;
+      setI32(nameRec(nameIntern(getI32(a + 4), getI32(a + 8))) + NR_TAG, attrStamp);
+      i = i + 1;
+    }
+  }
+  let r = nameRec(nameIntern(bs - base, bl));
+  if (getI32(r + NR_TAG) == attrStamp) return true;
+  setI32(r + NR_TAG, attrStamp);
+  return false;
 }
 
 // Whether the attribute record at a has the builder's bytes as its name.

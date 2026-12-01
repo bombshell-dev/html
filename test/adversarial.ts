@@ -100,6 +100,7 @@ export const cases: AdversarialCase[] = [
 	// Attributes.
 	{ name: 'many attributes', build: (n) => `<div${attrs(n)}>` },
 	{ name: 'duplicate attributes', build: (n) => `<div${rep(' a', n)}>` },
+	{ name: 'repeated attributes', build: (n) => `<div${attrs(n >> 1)}${attrs(n >> 1)}>` },
 	{ name: 'html merges', build: (n) => times(n, (i) => `<html a${i}>`) },
 	{ name: 'body merges', build: (n) => times(n, (i) => `<body a${i}>`) },
 	{ name: 'html merge wide', build: (n) => rep(`<html${attrs(n >> 1)}>`, 2) },
