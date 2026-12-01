@@ -6,7 +6,9 @@ shipping engine (tree construction writing an op log, [Tree construction](#tree-
 `build/tokens.wasm`, the tokenizer test engine (the token-stream sink). The tokenizer sections below measure
 `tokens.wasm` as phase 1 built it.
 
-Current size of `tokens.wasm`: **37,335 B raw / 19,700 B gzip -9 / 17,299 B brotli -11**, zero imports. It grew
+Current size of `tokens.wasm`: **38,842 B raw / 20,496 B gzip -9 / 18,006 B brotli -11**, zero imports, after the
+hardening in [Hardening](#hardening) (+1,507 B raw: SipHash and the shared hash index, and the parse guard). Before
+that it was 37,335 B raw / 19,700 B gzip -9 / 17,299 B brotli -11. It grew
 by 727 B raw and 344 B gzip since the phase 1 numbers below because it links the same atom table as `html.wasm`,
 which now carries tree construction's category words, by 744 B raw and 379 B gzip more for the names table that
 finds duplicate attributes on a tag with many ([Algorithmic complexity](#algorithmic-complexity)), and by 45 B raw
@@ -75,8 +77,9 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 Everything in this section is for `build/html.wasm`: the tokenizer with tree construction (`engine/tree.zena`) as
 its sink, writing the op log described in [op-log.md](op-log.md).
 
-Current size, with the fragment fast path: **61,331 B raw / 28,646 B gzip -9 / 25,354 B brotli -11**, zero
-imports. `src/wasm.ts` (brotli -11 and Z85) is 32,625 B. Tree construction adds about 24.0 KB raw and 8.9 KB gzip to
+Current size, with the fragment fast path and [Hardening](#hardening): **63,250 B raw / 29,596 B gzip -9 / 26,260 B
+brotli -11**, zero imports. `src/wasm.ts` (brotli -11 and Z85) is 33,755 B. With the fast path alone it was 61,331 /
+28,646 / 25,354 B and 32,625 B. Tree construction adds about 24.0 KB raw and 8.9 KB gzip to
 the tokenizer. `wasm-opt --metrics` reports 25,632 B of memory data and 166 functions; the largest function is
 2,434 B, well inside V8's baseline tier.
 
@@ -131,15 +134,14 @@ globals and filling `KEY`'s 3,584 index heads with one `memory.fill`.
 ### Algorithmic complexity
 
 The engine parses untrusted `innerHTML`, so every path through tree construction has to be near-linear in the input.
-`test/adversarial.ts` builds one input per loop the algorithm has (the list of active formatting elements, the
-adoption agency, every walk of the stack of open elements, the table and template modes, attributes, and a few
-tokenizer states) at a size proportional to n. `node scripts/adversarial.ts [--parse5]` times each at n = 10,000 and
-100,000 and flags growth past 30x. `test/complexity.test.ts` runs each at n = 50,000 against a 500 ms bound: every
-case takes under 40 ms here, and every quadratic path it caught took 4 s or more at that size, so a reintroduced one
-fails CI. Each fix below kept the WPT and tokenizer suites as they were and left the op log byte-identical: an
-oracle compared the op log, the replayed tree and the errors of the build before and after on the corpus (scripting
-on and off, and as a `body` fragment), every WPT tree input in its own context, every adversarial case at four
-sizes, and 30,000 random tag-soup fragments in seven contexts.
+`test/adversarial.ts` builds one input per loop the algorithm has (the list of active formatting elements, the adoption
+agency, every walk of the stack of open elements, the table and template modes, attributes, and a few tokenizer states)
+at a size proportional to n. `node scripts/adversarial.ts [--parse5]` times each at n = 10,000 and 100,000 and flags
+growth past 30x. `test/complexity.test.ts` times each at n = 4,000 and 32,000 and requires the ratio to stay under 24x
+([Complexity tests](#complexity-tests)). Each fix below kept the WPT and tokenizer suites as they were and left the op
+log byte-identical: an oracle compared the op log, the replayed tree and the errors of the build before and after on the
+corpus (scripting on and off, and as a `body` fragment), every WPT tree input in its own context, every adversarial case
+at four sizes, and 30,000 random tag-soup fragments in seven contexts.
 
 The rows this section listed as open, at 50,000 repetitions (best of three):
 
@@ -203,10 +205,10 @@ Remaining limits:
 
 - **Reconstruction is quadratic in output.** `<p><i id=N>x</p>` repeated n times reopens every earlier `i` in each
   paragraph, n²/2 elements, as the spec requires (Noah's Ark only bounds identical elements). 4,000 repetitions
-  build 8,010,004 nodes in 884 ms, linear in the tree it builds; parse5 takes 14.7 s.
-- **The hashes are fixed.** The names table and the Noah's Ark index use unseeded hashes (FNV-1a, and a murmur3
-  finalizer over a sum), so input crafted to collide degrades their lookups to linear probes. parse5 relies on V8's
-  seeded string hashing; a seed would have to come from the host.
+  build 8,010,004 nodes in 884 ms, linear in the tree it builds; parse5 takes 14.7 s. A host that parses untrusted
+  input bounds it with a budget ([Budget](#budget)).
+- The hashes were fixed (FNV-1a), so input crafted to collide degraded their lookups to linear probes. They now take a
+  seed from the host ([Seeded hashes](#seeded-hashes)).
 
 ### Not yet measured
 
@@ -388,3 +390,220 @@ Size: the fast path adds 1,799 B raw, 840 B gzip and 701 B brotli to `html.wasm`
 The tokenizer's string builder kept its last start offset across parses, so an empty comment at the start of the input
 wrote the previous parse's offset into the log. The length is 0, so no host saw a difference, but the log depended on
 the previous parse, and the differential test caught it. `tokenize` now resets it.
+
+## Hardening
+
+`@clack/ui` feeds the engine untrusted markup: LLM output and web content set as `innerHTML`. This section covers what
+such input can do besides parse: collide in hash tables, exhaust memory, build a huge tree, or reach a bug no suite
+covers.
+
+### Seeded hashes
+
+Two tables are keyed by input bytes: the interned names table (`engine/names.zena`: custom element names, duplicate
+attribute checks past eight, html and body merges) and the Noah's Ark index (`engine/tree.zena`, by attribute set). Both
+used fixed hashes, FNV-1a and a sum of FNV-1a pairs. FNV-1a is an iterated hash whose state is its output, so two blocks
+that collide from one state collide after any common prefix (Joux, 2004). `test/collisions.ts` finds 17 colliding
+four-byte block pairs by birthday search (about 0.2 s) and combines them into 2^17 names with one hash. Inserting n of
+them walks a cluster of n records, so the parse is quadratic:
+
+| Case (`test/adversarial.ts`) | Before, n = 10,000 / 100,000 | After |
+| --- | --- | --- |
+| colliding custom tags (`<NAME>` x n) | 356 ms / 28.8 s | 23.5 / 55.6 ms |
+| colliding ark values (`<b id=NAME>x` x n) | 792 ms / 87.8 s | 28.7 / 91.2 ms |
+| colliding attribute names (one tag, n names) | 337 ms / 34.5 s | 32.3 / 74.6 ms |
+| colliding html merges (`<html NAME>` x n) | 597 ms / 61.6 s | 8.4 / 121 ms |
+
+The machine was shared (load average 7 to 12) for both columns. The four cases stay in the adversarial suite.
+
+Every input-keyed hash is now SipHash-1-3 (`engine/sip.zena`) under a 128-bit key the host passes to `seed()`.
+`src/index.ts` seeds each instance from `crypto.getRandomValues`. The choice:
+
+- A multiply-by-seed hash, or a seeded MurmurHash or CityHash, has multicollisions that hold for every seed: the
+  difference that cancels does not involve the key. Aumasson, Bernstein and Boßlet built such inputs for MurmurHash2,
+  MurmurHash3 and CityHash ("Hash-flooding DoS reloaded", 2012), and SipHash was designed to replace them. It is a PRF
+  of its key, so input built to collide under one seed is random under another.
+- 1-3 rounds, as Rust's `HashMap` uses: one round per 8-byte block and three to finish. A 6-byte name costs 5 rounds of
+  14 i64 operations. Faster keyed hashes (wyhash, rapidhash) claim no PRF security.
+- The tables hash rarely. The corpus interns few names, and an attribute set is hashed only once three formatting
+  elements are open after the last marker. A JS reference (`test/sip.ts`) matches the engine on 2,000 random keys and
+  inputs; its round function reproduces the SipHash-2-4 test vector from the paper.
+
+The atom table needs no seed. `atomAt` hashes the input with a fixed multiplier, but the table is a perfect hash: it
+reads one slot and compares the bytes, so no input costs more than one probe.
+
+A leaked seed lets an attacker fill a probe sequence. `engine/hindex.zena`, the index both tables now share, caps probes
+at 64 (twice the longest probe a random seed gave over the corpus, WPT, and every adversarial case at n = 100,000: 29).
+A record that would probe further goes to a crit-bit tree on its full 64-bit hash, at most 64 levels deep, with equal
+hashes chained at a leaf. A probe that meets an empty slot within the cap proves the hash absent from the tree too,
+because slots never empty and a record only enters the tree when every slot of its probe was full. So a lookup costs at
+most 64 probes and 64 tree levels whatever the seed. `test/seed.test.ts` plays the attacker: 200 names whose hashes
+under a known seed share their low 10 bits fill the names table's probes (200 tree inserts across its rebuilds with that
+seed, 0 with another), and the same for 200 ark values; the logs match another seed's. A scratch harness also checked
+the tree with equal hashes, which no test can produce on purpose.
+
+The op log never depends on the seed. `test/seed.test.ts` parses the corpus, every WPT input as a document and in its
+context, every adversarial case and 300 subset fragments under two seeds and no seed, and requires identical logs.
+
+### Resource exhaustion
+
+Every failure to get memory, and every size that could pass 2 GiB, ends the parse with a status instead of a trap. The
+engine keeps every address below 2 GiB (`MEM_LIMIT`, `0x7fff0000`), so i32 arithmetic on addresses never wraps and the
+signed compares throughout the engine hold. Statuses (`wit/html.wit`): 0 complete, 1 out of memory, 2 node budget, 3 log
+budget, 4 a length past what `inbuf` reserved. `src/index.ts` throws `ResourceError` (`reason` `'memory'` or `'input'`)
+or `LimitError`.
+
+A failure deep in tree construction unwinds with a wasm exception. `engine/rt.wat` defines `rt_fail` (a `throw` with the
+status) and `rt_guard`, which runs the parse body under `try` and returns the thrown status. No caller needs a failure
+path, and the next parse resets all state the unwound one left: `tokenize` lays the regions out again, `treeBegin`
+resets the builder, and `parse` routes back from the fast path first. This uses the legacy `try`/`catch` encoding, which
+every engine with WasmGC ships. It costs 251 B raw and 121 B gzip.
+
+The sites, and how each fails now:
+
+| Site | Before | Now |
+| --- | --- | --- |
+| `ensureMemory` (every growth) | ignored `memory.grow`'s -1; the next store past the end trapped | `rt_fail(1)` |
+| `inbuf(cap)` | `(cap + 15) & -16` and `inBase + inCap + 16` wrapped for cap near 2^31; `inbuf(0x7ffffff0)` returned a buffer | returns 0 without changing the buffer; the wrapper throws `ResourceError('input')` |
+| `inbuf` reservation | reserved 16 bytes past the input, but `layout` writes the arena's start up to 35 bytes past it, which could cross the end of memory | reserves 64 |
+| `parse(len)` | trusted `len` | status 4 when `len` passes the reserved capacity |
+| `layout`: arena of `len * 3` | wrapped past about 700 MB of input | checked against the room left before multiplying |
+| `layout`: region capacities summed | could wrap | each checked against the room left |
+| `regPush(r, n)` | `len + n` could wrap or `n` be negative and skip growth | `end < len` sends it to `grow`, which fails it |
+| `grow`: `cap * 2`, `need + 15`, `liveEnd + delta` | each could wrap near 2^31 | doubles only when it fits, else takes what is needed, else `rt_fail(1)` |
+| Element and add-attributes records (`6 + 5n` words) | | cannot wrap: their attributes come from `R_ATTR`, which is below 2 GiB |
+| Index rebuilds (`slots * 4`) | | bounded by record counts below 2 GiB; a wrap would reach `regPush` as negative and fail |
+| JS: `html.length * 3`, `parseBytes` length | passed to wasm as i32 and wrapped | the wrapper throws `ResourceError('input')` past 2^31 - 1 |
+
+Tests simulate exhaustion without allocating gigabytes. `test/engine.ts` rewrites the module's memory section to cap
+memory a few pages past its initial size, so `memory.grow` fails early. `test/limits.test.ts` parses two corpus
+documents, two adversarial cases and the quadratic case under 54 caps: every parse returns 0 with the unlimited log or
+returns 1, and the next parse in the same instance matches a fresh instance. The build before this change trapped
+(`RuntimeError: memory access out of bounds`) on the first corpus document under a 20-page cap. `test/memory.test.ts`
+runs the wrapper with a capped engine in a child process, since `src/index.ts` caches its instance.
+
+### Budget
+
+The spec makes some input build a tree quadratic in its size. `<p><i id=N>x</p>` repeated 4,000 times is 74,890 bytes
+and builds 8,010,004 nodes and a 352 MB op log in about 1.1 s. A parse now takes an optional budget: `parse(html, {
+limits: { nodes, logBytes } })`, passed to the engine as `parse`'s last two arguments (0: none). A parse that would
+create more nodes than `nodes` besides the root, or grow the log past `logBytes`, stops with status 2 or 3 and the
+wrapper throws `LimitError` (`limit`, `max`). A limit that is not an integer from 1 to 2^31 - 1 throws
+`InvalidLimitError`. Default: unlimited, so spec conformance is unchanged.
+
+| Quadratic case, 74,890 B | Time | Result |
+| --- | --- | --- |
+| no budget | 1,095 ms | 8,010,004 nodes |
+| `nodes: 100_000` | 6.3 ms | `LimitError` |
+| `nodes: 1_000_000` | 70 ms | `LimitError` |
+| `logBytes: 1 << 20` | 1.6 ms | `LimitError` |
+| `logBytes: 16 << 20` | 26 ms | `LimitError` |
+
+Both budgets are needed. Nodes bound the mirror and the stacks, but not the log: `<p><i a0 ... a2999>x</p>` then
+`<p>x</p>` 3,000 times is 40,901 bytes, and reopening the 3,000-attribute `i` in every paragraph builds only 9,007 nodes
+but a 180 MB log.
+
+Neither check costs anything per node or record. Each budget is a capacity: the node mirror holds 60 bytes per node, so
+`layout` trims the mirror's capacity to `(nodes + 1) * 60` and the log's to `logBytes`, and a push past either reaches
+`grow`, which ends the parse. A compare in `newNode` instead cost about 2% of corpus throughput. A record counts at its
+largest, before an Add attributes record drops the names its element already has.
+
+Blink caps the DOM tree depth at 512 instead (`kMaximumHTMLParserDOMTreeDepth`): deeper nodes are attached higher up.
+That is not in the spec and changes the output of input that nests deeper. It bounds depth, not size: the quadratic case
+still builds n²/2 nodes. A budget never changes the output of a parse that completes, which `test/limits.test.ts` checks
+exactly: for the corpus, 450 WPT inputs and 100 subset fragments, through the fast path and the full builder, a budget
+equal to what the parse uses gives the unlimited log, and one less stops it.
+
+### Fuzzing
+
+`test/fuzz.ts` is a deterministic fuzzer. Each iteration seeds its own PRNG from the run's seed and its number, so `node
+scripts/fuzz.ts --seed S --only I` reproduces one input. Inputs: random bytes, often invalid UTF-8 (15%); grammar-aware
+tag soup over every atom, foreign and table names, attributes, character references, comments, DOCTYPEs and CDATA (45%);
+one to six mutations of a WPT input or a 4 KB corpus window (30%); and subset markup (10%). Each is a document or a
+fragment in one of 46 contexts with random flags (scripting, form, quirks mode, integration point).
+
+Every parse must return 0 and give a log that `validateLog` accepts and `replay()` applies. `validateLog` mirrors the
+tree and checks the rules `docs/op-log.md` gives a host: every op names existing nodes, Insert only names a detached
+node and never makes a cycle, strings lie in `[inbuf, textEnd)`, Template contents follows its template, Add attributes
+targets html or body, quirks mode comes once and first, the document has at most one element child and no text, and the
+node count matches. A fragment must give the same log through the fast path as through the full builder. A parse past 4
+ms that takes more than 400 ns of CPU time per byte of input and log is retimed, and fails if its best of three stays
+above. Some iterations also check that a second seed (5%) and a fresh instance (2%) give the same log, that a node or
+log budget below the parse's use stops it with its status and one equal to it changes nothing (6% and 4%), and that a
+memory-capped instance returns 0 with the same log or 1 (3%). A repetition probe times a soup input repeated m and 8m
+times (about 40 and 320 KB) and fails above 3x the work per byte.
+
+`pnpm test` runs 4,000 iterations (about 1.5 s). `scripts/fuzz.ts` runs longer, minimizes each failure, saves it, and
+for a log that differs between instances finds the earlier iteration it depends on.
+
+Found, each fixed at its cause with a regression test in `test/replay.test.ts`:
+
+- **A missing DOCTYPE field kept the previous DOCTYPE's offset.** A DOCTYPE without a public or system identifier wrote
+  its length as -1 next to the offset of the last identifier any parse had seen. No host reads the offset of a missing
+  string, but the log depended on the previous parse. `sDoctype` now zeroes the offsets. Found by the seed check in the
+  first 3,000 iterations.
+- **An attribute value written to a stale address.** The tokenizer held the open attribute record as an address in
+  `R_ATTR`. A parse error inside its value (a NUL, for example) pushed onto `R_ERR`, which sits below `R_ATTR`; when
+  that push grew `R_ERR`, `R_ATTR` moved and the value went to where the record had been. The element lost the value. It
+  hit a fresh instance (whose error list holds 128 errors) more than a used one, so the fresh-instance and seed checks
+  found it four times in 2.4 million inputs. The record is now held as an offset. No other module global caches a region
+  address.
+
+Runs: two processes for 12 minutes, 2,384,972 inputs (3.8 GB), found the attribute bug; after the fix, three processes
+for 14 minutes, 18,536,115 inputs (29.6 GB), found nothing; two of them reran the seeds whose histories had exposed it.
+After the node budget moved to the mirror's capacity, three processes for 10 minutes, 12,711,582 inputs (20.3 GB), found
+nothing.
+
+### Complexity tests
+
+`test/complexity.test.ts` used a fixed 500 ms bound at n = 50,000, which flaked at a load average of 20. It now times
+each adversarial case at n = 4,000 and 8n = 32,000 (`growth` in `test/adversarial.ts`) and requires the ratio to stay
+under 24x, against about 8x for linear time and 64x for quadratic, plus a 2 s ceiling on the large run. It times the
+main thread's CPU time (`process.threadCpuUsage`), not wall time, so time other processes take does not count; it
+alternates the two sizes so what load still costs (shared caches and memory bandwidth) hits both; it warms both sizes,
+then keeps the best of up to five pairs, stopping once the ratio is under 12. Wall time under load gave linear cases
+ratios up to 41x; CPU time gives at most 14x.
+
+Under 8 busy loops (`node -e 'for(;;){}'`, one per core) on top of the machine's own load (load average 17 to 21), the
+suite passed 5 of 5 runs in 7.6 to 13.6 s, and the worst ratio was 11.3x. At a load average of 3 the whole package suite
+runs in 6.1 s. The build before the complexity fixes fails it: all 16 quadratic cases measured gave 55x to 82x (noah
+distinct 65.9x, 8.4 s at 32,000), and templates at EOF overflowed the stack. The build before seeding fails its four
+collision cases at 62x to 69x.
+
+### Size and speed
+
+Sizes (`pnpm build`), against the fast path's commit:
+
+| | Before | After |
+| --- | --- | --- |
+| `html.wasm` | 61,331 / 28,646 / 25,354 B | 63,250 / 29,596 / 26,260 B |
+| `tokens.wasm` | 37,335 / 19,700 / 17,299 B | 38,842 / 20,496 / 18,006 B |
+| `src/wasm.ts` | 32,625 B | 33,755 B |
+
+Raw / gzip -9 / brotli -11. `html.wasm` grows 1,919 B raw and 950 B gzip: seeded hashes with the shared index and
+overflow tree +1,365 raw, the status mechanism +251, the budget +252, the two fixes and the probe cap +51.
+
+Throughput, Node 24.16, Apple Silicon, on a shared machine at a load average of 3 to 9 (other agents' work). Medians of
+alternating rounds; compare within a row.
+
+| `node scripts/bench-tree.ts 15`, base and head alternated, three runs each | Before | After |
+| --- | --- | --- |
+| `html.wasm`, UTF-8 in, op log out | 8.6-8.7 ms | 8.7-8.9 ms (one run 10.4) |
+| `parse()`, string in | 12.7-12.9 ms | 12.8-13.0 ms |
+| `parse()`, ASCII input | 9.9-10.1 ms | 10.1-10.2 ms |
+| parse5 `parse()`, same runs | 93-97 ms | 97-98 ms |
+
+The engines side by side in one process (41 alternating rounds, two runs; fragments are 300 subset fragments of 1-2 KB
+in a `div`): corpus 8.64-8.70 to 8.74-8.85 ms (+0.5% to +2.4%), fast path 2.14 to 2.18-2.19 ms (+2%), full builder 2.74
+to 2.81 ms (+2.5%). The seeded hashes alone measured +0.3% to +1.7% on the corpus. A parse's fixed cost (`<b>x</b>`
+200,000 times) rose from 506 to 525 ns for a document and 210 to 225 ns for a fragment: the guard, the length check and
+the budget.
+
+`node scripts/bench-fragment.ts 21`, two runs each: the 1-2 KB band's fast path stayed at 7.7-8.0 us and its full
+builder went from 9.4-9.5 to 9.9-10.0 us; the bands moved with parse5 between runs by as much as they moved between
+builds.
+
+Hashing costs more than FNV-1a where the tables work hardest: 5,000 custom elements of 50 names (247 KB, every start and
+end tag hashes its name) 1.31-1.37 to 1.49-1.52 ms (+11% to +14%), and 3,000 tags of 12 attributes (555 KB, each tag
+interns its names past the eighth) 1.96-2.01 to 2.28-2.32 ms (+15%). Repeated formatting elements with attributes
+(Noah's Ark hashing) did not change. Skipping SipHash's tweak block for names, which the ark hash needs and names do
+not, saved 2% on the custom elements and was not kept.

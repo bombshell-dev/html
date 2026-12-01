@@ -41,6 +41,17 @@ either; the build has none. It costs nothing measurable here because the tokeniz
 variable in its hot path: states tail-call each other directly (`return_call`, 173 sites in the build), and the
 chains only run after a tag or a character reference.
 
+## No `i64.rotl` intrinsic, and `throw` needs an `Error` object
+
+`@intrinsic('i64.rotl')` fails with `Unknown intrinsic 'i64.rotl'.` (as does `i32.gt_u`; the list is in the
+compiler's `intrinsics.zena`). SipHash rotates on every round, so `engine/rt.wat` exports `rt_rotl` and `wasm-opt`
+inlines it back to `i64.rotl`.
+
+`throw` takes an instance of `Error`, a GC object. The engine needs to unwind a parse from deep in tree construction
+with an i32 status and no allocation, so `engine/rt.wat` declares a wasm tag and exports `rt_fail` (throw) and
+`rt_guard` (try/catch around the parse body, which it imports back from the zena module as `rt_body`). `wasm-merge`
+resolves the imports in both directions.
+
 ## What worked that was worth checking
 
 - `tail return f(x)` compiles to `return_call`, including inside `while (true)` loops, and the state machine runs in
