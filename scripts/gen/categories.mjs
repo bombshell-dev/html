@@ -7,8 +7,8 @@
 const words = (s) => s.split(/\s+/).filter(Boolean);
 
 /**
- * Bits 0-15. SPECIAL through BREAKOUT describe HTML elements (or, for BREAKOUT, start tag names); the MATHML_ and
- * SVG_ bits mark the names that are special in those namespaces.
+ * Bits 0-15, so at most 16 entries. SPECIAL through BREAKOUT describe HTML elements (or, for BREAKOUT, start tag
+ * names); the MATHML_ and SVG_ bits mark the names that are special in those namespaces.
  */
 export const BITS = {
 	SPECIAL:
@@ -36,6 +36,11 @@ export const BITS = {
 	MATHML_SPECIAL: words('mi mo mn ms mtext annotation-xml'),
 	MATHML_TEXT_IP: words('mi mo mn ms mtext'),
 	SVG_SPECIAL: words('foreignObject desc title'),
+	// Context elements whose fragment parse does not run plain "in body" rules: the reset insertion mode is another
+	// mode, or (select) the input start tag is ignored. The innerHTML fast path (engine/fast.zena) skips them.
+	CONTEXT_NOT_BODY: words(
+		'caption colgroup frameset html select table tbody template tfoot thead tr',
+	),
 };
 
 /** Bits 16-21: the "in body" start tag rule a tag takes, 0 for "any other start tag". */

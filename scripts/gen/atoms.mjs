@@ -105,6 +105,10 @@ const orInto = (names, bits) => {
 		cat.writeUInt32LE((cat.readUInt32LE(at) | bits) >>> 0, at);
 	}
 };
+const bitCount = Object.keys(BITS).length;
+if (bitCount > 16) {
+	throw new GeneratorError('atoms.mjs', `${bitCount} category bits overflow bit 16`);
+}
 Object.values(BITS).forEach((names, i) => orInto(names, 1 << i));
 const groups = (table, shift) => {
 	const keys = Object.keys(table);

@@ -26,6 +26,7 @@ export let K_BREAKOUT: i32 = 2048;
 export let K_MATHML_SPECIAL: i32 = 4096;
 export let K_MATHML_TEXT_IP: i32 = 8192;
 export let K_SVG_SPECIAL: i32 = 16384;
+export let K_CONTEXT_NOT_BODY: i32 = 32768;
 export let BS_HTML: i32 = 1;
 export let BS_HEAD: i32 = 2;
 export let BS_BODY: i32 = 3;
