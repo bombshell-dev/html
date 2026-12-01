@@ -114,8 +114,8 @@ var pendNonWs: boolean = false;
 // - the open scope boundaries, special elements, and special elements that end the li, dd and dt start tags' search
 //   (all but address, div and p) at or below it, so whether one is above an entry is a comparison of counts;
 // - the slot of the topmost HTML element at or below it.
-// Only removing a special element or scope boundary from the middle (a form or head element) updates the entries
-// above it, and those were all pushed after it.
+// Removing a special element or scope boundary from the middle (a form or head element) recounts the entries above
+// it, which were all pushed after it; removing another HTML element updates the foreign elements directly above it.
 // N_OPEN holds an open element's slot + 1.
 let OE_SIZE: i32 = 40;
 let OE_NODE: i32 = 0;
@@ -452,7 +452,6 @@ function replaceFormatting(fe: i32, fbs: i32, el: i32): void {
   opened(el, fbs);
 }
 
-// Empties the stack and its index.
 function stackBegin(): void {
   topSlot = -1;
   var k = 0;
