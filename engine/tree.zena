@@ -45,6 +45,9 @@ import {
 @external("rt", "rt_move")
 declare function memMove(dst: i32, src: i32, len: i32): void;
 
+@external("rt", "rt_fill")
+declare function memFill(dst: i32, byte: i32, len: i32): void;
+
 // parse() flags (src/index.ts mirrors these).
 export let F_SCRIPTING: i32 = 1;
 // Bits 1-2: the context element's namespace.
@@ -454,11 +457,7 @@ function replaceFormatting(fe: i32, fbs: i32, el: i32): void {
 
 function stackBegin(): void {
   topSlot = -1;
-  var k = 0;
-  while (k < KEY_HEADS_END) {
-    setI32(KEY + k * 4, -1);
-    k = k + 1;
-  }
+  memFill(KEY, 255, KEY_HEADS_END * 4);
 }
 
 // The list of active formatting elements, as a doubly linked list of records in R_AFE (freed records are reused).

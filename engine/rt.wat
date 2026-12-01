@@ -5,6 +5,9 @@
   ;; memmove: the ranges may overlap.
   (func (export "rt_move") (param $dst i32) (param $src i32) (param $len i32)
     (memory.copy (local.get $dst) (local.get $src) (local.get $len)))
+  ;; memset: tree construction empties its index tables with 0xff bytes, which read as -1 words.
+  (func (export "rt_fill") (param $dst i32) (param $byte i32) (param $len i32)
+    (memory.fill (local.get $dst) (local.get $byte) (local.get $len)))
   ;; Copies len bytes from src to dst, which do not overlap or have dst below src. Up to 16 bytes go as one
   ;; unaligned v128, which writes up to 15 bytes past dst + len (the arena keeps that slack) and reads up to 15 past
   ;; src + len; V8 compiles memory.copy to a runtime call, which dominates for the short runs the builder appends.
