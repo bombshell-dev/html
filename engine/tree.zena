@@ -696,15 +696,6 @@ function reconstruct(): void {
   }
 }
 
-function isInclusiveAncestor(a: i32, b: i32): boolean {
-  var n = b;
-  while (n >= 0) {
-    if (n == a) return true;
-    n = parentOf(n);
-  }
-  return false;
-}
-
 function appendMove(child: i32, parent: i32): void {
   if (parentOf(child) >= 0) removeNode(child);
   insertAt(child, parent, -1);
@@ -775,7 +766,9 @@ function adoption(subject: i32): boolean {
     let ref = locRef;
     let refOk = ref < 0 || parentOf(ref) == target;
     if (parentOf(lastNode) >= 0 && refOk) removeNode(lastNode);
-    if (parentOf(lastNode) < 0 && !isInclusiveAncestor(lastNode, target) && refOk &&
+    // No hierarchy check: an open element is never an ancestor of one below it on the stack, and target is (or is
+    // the parent of) an element below lastNode.
+    if (parentOf(lastNode) < 0 && refOk &&
       !(kindOf(target) == NK_DOCUMENT && documentHasElement())) {
       insertAt(lastNode, target, ref);
     }
