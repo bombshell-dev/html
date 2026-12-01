@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")/.."
 ZENA=${ZENA:-$(command -v zena || true)}
 if [ ! -x "$ZENA" ]; then
-  echo "build: no Zena compiler. Install it (curl -fsSL https://zena-lang.dev/install.sh | sh) or set ZENA." >&2
+  echo "build: no Zena compiler. Put zena on PATH or set ZENA; scripts/zena.sh downloads the pinned release." >&2
   exit 1
 fi
 BIN=./node_modules/.bin
