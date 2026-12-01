@@ -1,0 +1,88 @@
+// The test engine's sink: each token becomes a record of i32s in R_OUT, which src/tokens.ts decodes into
+// html5lib's token shape. String fields are (offset, length) pairs relative to inBase.
+//   0 EOF
+//   1 Character, data
+//   2 StartTag, name, atom, self-closing, attribute count, then per attribute: atom, name, value
+//   3 EndTag, name, atom
+//   4 Comment, data
+//   5 DOCTYPE, name, public id, system id, force-quirks (a missing string has length -1)
+//   6 ProcessingInstruction, target, data
+import { getI32, setI32 } from './mem.zena';
+import {
+  T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
+  T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
+} from './layout.zena';
+import { regPush, regBase, R_OUT, R_ATTR, ATTR_SIZE, S_DATA } from './token.zena';
+
+@external("rt", "rt_move")
+declare function memMove(dst: i32, src: i32, len: i32): void;
+
+function record(kind: i32, words: i32): i32 {
+  let p = regPush(R_OUT, words * 4);
+  setI32(p, kind);
+  return p;
+}
+
+function copyField(p: i32, field: i32): void {
+  setI32(p, getI32(field));
+}
+
+export function onText(off: i32, len: i32): void {
+  let p = record(1, 3);
+  setI32(p + 4, off);
+  setI32(p + 8, len);
+}
+
+export function onStartTag(): i32 {
+  let n = getI32(T_ATTR_COUNT);
+  let p = record(2, 6 + n * 5);
+  copyField(p + 4, T_NAME_OFF);
+  copyField(p + 8, T_NAME_LEN);
+  copyField(p + 12, T_ATOM);
+  copyField(p + 16, T_SELF_CLOSING);
+  setI32(p + 20, n);
+  memMove(p + 24, regBase(R_ATTR), n * ATTR_SIZE);
+  return S_DATA;
+}
+
+export function onEndTag(): i32 {
+  let p = record(3, 4);
+  copyField(p + 4, T_NAME_OFF);
+  copyField(p + 8, T_NAME_LEN);
+  copyField(p + 12, T_ATOM);
+  return S_DATA;
+}
+
+export function onComment(): void {
+  let p = record(4, 3);
+  copyField(p + 4, T_DATA_OFF);
+  copyField(p + 8, T_DATA_LEN);
+}
+
+export function onDoctype(): void {
+  let p = record(5, 8);
+  copyField(p + 4, T_NAME_OFF);
+  copyField(p + 8, T_NAME_LEN);
+  copyField(p + 12, T_PUBLIC_OFF);
+  copyField(p + 16, T_PUBLIC_LEN);
+  copyField(p + 20, T_SYSTEM_OFF);
+  copyField(p + 24, T_SYSTEM_LEN);
+  copyField(p + 28, T_FORCE_QUIRKS);
+}
+
+export function onProcessingInstruction(): void {
+  let p = record(6, 5);
+  copyField(p + 4, T_TARGET_OFF);
+  copyField(p + 8, T_TARGET_LEN);
+  copyField(p + 12, T_DATA_OFF);
+  copyField(p + 16, T_DATA_LEN);
+}
+
+export function onEOF(): void {
+  record(0, 1);
+}
+
+// Without tree construction there is no adjusted current node, so CDATA sections are bogus comments.
+export function cdataAllowed(): i32 {
+  return 0;
+}
