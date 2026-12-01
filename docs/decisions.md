@@ -607,3 +607,24 @@ end tag hashes its name) 1.31-1.37 to 1.49-1.52 ms (+11% to +14%), and 3,000 tag
 interns its names past the eighth) 1.96-2.01 to 2.28-2.32 ms (+15%). Repeated formatting elements with attributes
 (Noah's Ark hashing) did not change. Skipping SipHash's tweak block for names, which the ark hash needs and names do
 not, saved 2% on the custom elements and was not kept.
+
+## The committed engine
+
+`src/wasm.ts` is committed, so `@clack/ui` contributors, CI jobs other than `html`, and the shared publish and preview
+workflows, which cannot add setup steps and only run `pnpm run build`, never need Zena. Its header records two hashes
+(`scripts/provenance.mjs`): a SHA-256 over every input of `scripts/build.sh` (the files in `engine/`, the build
+scripts and the generator modules they run, the Zena tag `scripts/zena.sh` pins and the binaryen version), and the
+SHA-256 of the raw `html.wasm` it embeds.
+
+- `pnpm build:engine` (`scripts/engine.mjs`) does nothing when the recorded input hash matches. It compares content,
+  not mtimes, so a fresh clone is current. Otherwise it rebuilds with Zena from `ZENA` or `PATH`, refuses a Zena other
+  than the pinned one, and fails without one, pointing at `scripts/zena.sh`. Ordinary `build` and `test` never
+  download a compiler.
+- `pnpm check:engine`, which the `html` CI job runs with the pinned Zena, rebuilds from source and fails unless the
+  committed file's input hash is current, its embedded wasm matches its header, and the rebuilt `html.wasm` is the
+  wasm it embeds. It compares raw wasm through the module's own decoder, not the file's text, because brotli's output
+  can differ between zlib versions. For the same reason `scripts/bundle.mjs` leaves a file that already embeds the
+  same wasm from the same inputs as it is.
+
+The build is deterministic. Two clean builds each on Node 24.16 and Node 22.23.4 (binaryen runs on Node) gave the
+same `html.wasm` and `tokens.wasm`, and both Nodes' brotli wrote the same `wasm.ts`.
