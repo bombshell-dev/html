@@ -1,7 +1,13 @@
 import { wasmBytes } from './wasm.ts';
 
+// The WebAssembly API's types live in the DOM lib, which a consumer type-checking this source for Node may not load.
+declare const WebAssembly: {
+	Module: new (bytes: Uint8Array<ArrayBuffer>) => object;
+	Instance: new (module: object, imports: object) => { readonly exports: unknown };
+};
+
 interface Exports {
-	memory: WebAssembly.Memory;
+	memory: { readonly buffer: ArrayBuffer };
 	inbuf(cap: number): number;
 	parse(len: number, context: number, flags: number, maxNodes: number, maxLog: number): number;
 	log(): number;
