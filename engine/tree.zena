@@ -470,6 +470,9 @@ function stackBegin(): void {
 //
 // The list keeps open elements in stack order. So the formatting element the adoption agency finds is the newest
 // with its atom, and its clone, entered at the bookmark, is too, and the newest in its ark.
+//
+// Noah's Ark needs three entries like the one pushed, so the entries after the last marker join arks only once there
+// are three of them, and most documents never hash an attribute. A marker keeps the outer entries' count and state.
 let AFE_SIZE: i32 = 36;
 let F_VAL: i32 = 0;
 let F_OLDER: i32 = 4;
@@ -495,6 +498,9 @@ var afeFree: i32 = -1;
 var afeRecs: i32 = 0;
 var arks: i32 = 0;
 var markers: i32 = 0;
+// The element entries after the last marker, and whether they are on arks.
+var regionEntries: i32 = 0;
+var regionArks: boolean = false;
 // The record the clone of the formatting element is entered after.
 var bookmark: i32 = -1;
 
@@ -624,8 +630,15 @@ function afeEnter(val: i32, older: i32, a: i32): void {
   if (older >= 0) setI32(rec(older) + F_NEWER, r);
   if (val == MARKER) {
     markers = markers + 1;
+    setI32(e + F_ARK_OLDER, regionEntries);
+    var arked = 0;
+    if (regionArks) arked = 1;
+    setI32(e + F_ARK_NEWER, arked);
+    regionEntries = 0;
+    regionArks = false;
     return;
   }
+  regionEntries = regionEntries + 1;
   setI32(node(val) + N_AFE, r + 1);
   let t = AFE_TAG + (qOf(val) & 0xffff) * 4;
   let prev = getI32(t);
@@ -633,14 +646,37 @@ function afeEnter(val: i32, older: i32, a: i32): void {
   setI32(e + F_TAG_NEWER, -1);
   if (prev >= 0) setI32(rec(prev) + F_TAG_NEWER, r);
   setI32(t, r);
+  if (a >= 0) arkJoin(r, a);
+}
+
+// Makes the entry at record r ark a's newest.
+function arkJoin(r: i32, a: i32): void {
+  let e = rec(r);
   let k = ark(a);
   let last = getI32(k + ARK_NEWEST);
+  setI32(e + F_ARK, a);
   setI32(e + F_ARK_OLDER, last);
   setI32(e + F_ARK_NEWER, -1);
   if (last >= 0) setI32(rec(last) + F_ARK_NEWER, r);
   else setI32(k + ARK_OLDEST, r);
   setI32(k + ARK_NEWEST, r);
   setI32(k + ARK_COUNT, getI32(k + ARK_COUNT) + 1);
+}
+
+// Puts the entries after the last marker on arks, oldest first.
+function arkRegion(): void {
+  var r = afeNewest;
+  var oldest = -1;
+  while (r >= 0 && afeAt(r) != MARKER) {
+    oldest = r;
+    r = getI32(rec(r) + F_OLDER);
+  }
+  r = oldest;
+  while (r >= 0) {
+    arkJoin(r, arkFor(afeAt(r)));
+    r = getI32(rec(r) + F_NEWER);
+  }
+  regionArks = true;
 }
 
 function afeRemoveAt(r: i32): void {
@@ -653,21 +689,27 @@ function afeRemoveAt(r: i32): void {
   if (older >= 0) setI32(rec(older) + F_NEWER, newer);
   if (val == MARKER) {
     markers = markers - 1;
+    regionEntries = getI32(e + F_ARK_OLDER);
+    regionArks = getI32(e + F_ARK_NEWER) != 0;
   } else {
+    if (getI32(e + F_DEPTH) == markers) regionEntries = regionEntries - 1;
     setI32(node(val) + N_AFE, 0);
     let to = getI32(e + F_TAG_OLDER);
     let tn = getI32(e + F_TAG_NEWER);
     if (to >= 0) setI32(rec(to) + F_TAG_NEWER, tn);
     if (tn >= 0) setI32(rec(tn) + F_TAG_OLDER, to);
     else setI32(AFE_TAG + (qOf(val) & 0xffff) * 4, to);
-    let k = ark(getI32(e + F_ARK));
-    let ao = getI32(e + F_ARK_OLDER);
-    let an = getI32(e + F_ARK_NEWER);
-    if (ao >= 0) setI32(rec(ao) + F_ARK_NEWER, an);
-    else setI32(k + ARK_OLDEST, an);
-    if (an >= 0) setI32(rec(an) + F_ARK_OLDER, ao);
-    else setI32(k + ARK_NEWEST, ao);
-    setI32(k + ARK_COUNT, getI32(k + ARK_COUNT) - 1);
+    let a = getI32(e + F_ARK);
+    if (a >= 0) {
+      let k = ark(a);
+      let ao = getI32(e + F_ARK_OLDER);
+      let an = getI32(e + F_ARK_NEWER);
+      if (ao >= 0) setI32(rec(ao) + F_ARK_NEWER, an);
+      else setI32(k + ARK_OLDEST, an);
+      if (an >= 0) setI32(rec(an) + F_ARK_OLDER, ao);
+      else setI32(k + ARK_NEWEST, ao);
+      setI32(k + ARK_COUNT, getI32(k + ARK_COUNT) - 1);
+    }
   }
   setI32(e + F_OLDER, afeFree);
   afeFree = r;
@@ -706,6 +748,8 @@ function afeBegin(): void {
   afeRecs = 0;
   arks = 0;
   markers = 0;
+  regionEntries = 0;
+  regionArks = false;
 }
 
 function tmplPush(m: i32): void {
@@ -835,9 +879,11 @@ function insertMarkup(kind: i32, parent: i32): void {
 
 // Pushes el, removing the oldest of its ark beyond three (Noah's Ark).
 function pushFormatting(el: i32): void {
-  let a = arkFor(el);
+  if (!regionArks && regionEntries >= 3) arkRegion();
+  var a = -1;
+  if (regionArks) a = arkFor(el);
   afeEnter(el, afeNewest, a);
-  if (getI32(ark(a) + ARK_COUNT) > 3) afeRemoveAt(getI32(ark(a) + ARK_OLDEST));
+  if (a >= 0 && getI32(ark(a) + ARK_COUNT) > 3) afeRemoveAt(getI32(ark(a) + ARK_OLDEST));
 }
 
 function reconstruct(): void {
