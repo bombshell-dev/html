@@ -52,6 +52,11 @@ export interface ParseOptions {
 	context?: string | FragmentContext;
 	/** The scripting flag: `noscript` content is raw text when on. Defaults to off. */
 	scripting?: boolean;
+	/**
+	 * Try the fragment fast path first (docs/decisions.md), which gives the same log on the input it accepts. Off
+	 * forces the full tree builder, for testing. Defaults to on.
+	 */
+	fastPath?: boolean;
 }
 
 /** The engine's output: an op log (docs/op-log.md) and the UTF-8 bytes its strings point into. */
@@ -120,6 +125,7 @@ const FLAG = {
 	htmlIntegrationPoint: 8,
 	inForm: 16,
 	quirksShift: 5,
+	full: 128,
 } as const;
 const NS_CODE = { [Namespace.HTML]: 0, [Namespace.SVG]: 1, [Namespace.MathML]: 2 } as const;
 const ELEMENT_NS: readonly ElementNamespace[] = [Namespace.HTML, Namespace.SVG, Namespace.MathML];
@@ -215,6 +221,7 @@ function run(len: number, options: ParseOptions): OpLog {
 	let flags = 0;
 	if (options.context !== undefined) [context, flags] = contextArgs(x, options.context);
 	if (options.scripting) flags |= FLAG.scripting;
+	if (options.fastPath === false) flags |= FLAG.full;
 	x.parse(len, context, flags);
 	const log = x.log();
 	return {

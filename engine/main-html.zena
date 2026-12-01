@@ -1,8 +1,10 @@
 // The shipping engine's ABI (wit/html.wit): the tokenizer over tree construction, writing an op log
 // (docs/op-log.md).
 import { tokenize, arenaEnd } from './tokenizer.zena';
-import { inbuf as inbufImpl, regBase, regLen, R_OUT, R_ERR } from './token.zena';
+import { inbuf as inbufImpl, regBase, regLen, R_OUT, R_ERR, S_DATA } from './token.zena';
 import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
+import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
+import { routeFast } from './sink-tree.zena';
 import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl } from './atoms.zena';
 import { SCRATCH } from './layout.zena';
 
@@ -11,10 +13,24 @@ export function inbuf(cap: i32): i32 {
 }
 
 // Parses len bytes of UTF-8 at inbuf's address: a document when context is 0, otherwise a fragment in the context
-// element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena. Returns 0.
+// element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena, and F_FULL in
+// engine/fast.zena to skip the fast path. Returns 0.
 export function parse(len: i32, context: i32, flags: i32): i32 {
   treeConfig(context, flags);
+  fastReset();
+  if (fastEligible(context, flags)) {
+    routeFast(true);
+    tokenize(len, S_DATA, SCRATCH, -1);
+    routeFast(false);
+    if (fastResultImpl() == FAST_OK) return 0;
+  }
   return tokenize(len, treeInitialState(), SCRATCH, -1);
+}
+
+// How the last parse went: FAST_* in engine/fast.zena (0: the fast path was not tried, 1: it built the log, more: the
+// reason it bailed to the full builder).
+export function fastResult(): i32 {
+  return fastResultImpl();
 }
 
 export function log(): i32 {

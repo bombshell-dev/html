@@ -1,0 +1,243 @@
+// The innerHTML fast path: a second tree builder for fragment parses whose context element runs plain "in body"
+// rules. It accepts the input on which the full builder (engine/tree.zena) never repairs anything: every element is
+// inserted at the current node, every end tag closes the current node, and the only implied end tags are the trivial
+// ones (closing an open p, li, dd or dt with nothing but those above it). On such input the full builder's list of
+// active formatting elements always equals the open formatting elements, so reconstructing them is a no-op, and its
+// scope checks reduce to "is it open". Both builders drive engine/oplog.zena the same way, so the log is
+// byte-identical. On anything else the fast path records why and stops the tokenizer, and engine/main-html.zena
+// reparses from byte 0 with the full builder. Subset and measurements: docs/decisions.md.
+import { getU8, getI32, setI32 } from './mem.zena';
+import { SCAN_NUL } from './chartable.zena';
+import { T_NAME_OFF, T_NAME_LEN, T_ATOM } from './layout.zena';
+import { scan, regPush, regBase, regLen, regSetLen, inBase, R_OPEN, S_DATA, S_STOP } from './token.zena';
+import {
+  atomCat, K_SPECIAL, K_IMPLIED_END, K_HEADING, K_CONTEXT_NOT_BODY, BS_BLOCK, BS_HEADING, BS_PRE, BS_LI, BS_DDDT,
+  BS_A, BS_FORMATTING, BS_VOID, BS_INPUT, BS_PARAM, BS_HR, BE_BLOCK, BE_P, BE_LI, BE_DDDT, BE_HEADING, A_A, A_ADDRESS,
+  A_DD, A_DIV, A_DT, A_HTML, A_LI, A_P,
+} from './atoms.zena';
+import {
+  NS_HTML, OP_COMMENT, NK_FRAGMENT, N_NAME, N_NLEN, HTML_CAT_MASK, SRC_TOKEN, oplogBegin, node, qOf, catOf, newNode,
+  insertAt, createElement, insertText, createMarkup, sameBytes,
+} from './oplog.zena';
+import { F_NS_SHIFT, treeInitialState } from './tree.zena';
+
+// parse() flag: always use the full builder.
+export let F_FULL: i32 = 128;
+
+// fastResult(): the fast path was not tried, accepted the input, or bailed for one of the reasons after.
+export let FAST_NONE: i32 = 0;
+export let FAST_OK: i32 = 1;
+// A start tag outside the subset.
+export let FAST_BAIL_TAG: i32 = 2;
+// An end tag that does not close the current node.
+export let FAST_BAIL_END: i32 = 3;
+// A start or end tag would close an open element with other than p, li, dd and dt elements above it.
+export let FAST_BAIL_CLOSE: i32 = 4;
+// A nested a, or a heading start tag while a heading is the current node.
+export let FAST_BAIL_NEST: i32 = 5;
+// A DOCTYPE or processing instruction token.
+export let FAST_BAIL_MARKUP: i32 = 6;
+// An li, dd or dt start tag whose search for one to close passed more than ITEM_WALK elements.
+export let FAST_BAIL_DEEP: i32 = 7;
+
+let ITEM_WALK: i32 = 32;
+
+var result: i32 = 0;
+var skipLF: boolean = false;
+// Open p, li, dd or dt, and a elements, so the common case of none skips the searches.
+var pOpen: i32 = 0;
+var liOpen: i32 = 0;
+var ddOpen: i32 = 0;
+var aOpen: i32 = 0;
+
+// Whether a fragment parse in context (an atom, -1 for another name) with these parse() flags may try the fast path.
+export function fastEligible(context: i32, flags: i32): boolean {
+  if (context == 0 || (flags & F_FULL) != 0 || ((flags >> F_NS_SHIFT) & 3) != NS_HTML) return false;
+  if (context > 0 && (atomCat(context) & K_CONTEXT_NOT_BODY) != 0) return false;
+  return treeInitialState() == S_DATA;
+}
+
+export function fastResult(): i32 {
+  return result;
+}
+
+export function fastReset(): void {
+  result = FAST_NONE;
+}
+
+// The stack of open elements holds node ids; entry 0 is the root, which stands in for the html element.
+function depth(): i32 {
+  return regLen(R_OPEN) >> 2;
+}
+
+function openAt(i: i32): i32 {
+  return getI32(regBase(R_OPEN) + i * 4);
+}
+
+function current(): i32 {
+  return getI32(regBase(R_OPEN) + regLen(R_OPEN) - 4);
+}
+
+function counted(q: i32, delta: i32): void {
+  if (q == A_P) pOpen = pOpen + delta;
+  else if (q == A_LI) liOpen = liOpen + delta;
+  else if (q == A_DD || q == A_DT) ddOpen = ddOpen + delta;
+  else if (q == A_A) aOpen = aOpen + delta;
+}
+
+function push(id: i32): void {
+  setI32(regPush(R_OPEN, 4), id);
+  counted(qOf(id), 1);
+}
+
+function pop(): void {
+  counted(qOf(current()), -1);
+  regSetLen(R_OPEN, regLen(R_OPEN) - 4);
+}
+
+function bail(why: i32): i32 {
+  if (result == FAST_OK) result = why;
+  return S_STOP;
+}
+
+function insert(): i32 {
+  let el = createElement(NS_HTML, getI32(T_ATOM), getI32(T_NAME_OFF), getI32(T_NAME_LEN), SRC_TOKEN);
+  insertAt(el, current(), -1);
+  return el;
+}
+
+// Pops the topmost open element with qualified atom q and everything above it, as generating implied end tags and
+// popping until q does, provided only p, li, dd and dt elements lie above it. Returns false otherwise, which includes
+// q not being open, since the walk stops at the root.
+function closeTo(q: i32): boolean {
+  var i = depth() - 1;
+  while (qOf(openAt(i)) != q) {
+    if ((catOf(openAt(i)) & K_IMPLIED_END) == 0) return false;
+    i = i - 1;
+  }
+  while (depth() > i) pop();
+  return true;
+}
+
+// The li start tag's search for an li to close (a and b A_LI), or the dd and dt start tags' for a dd or dt: the
+// topmost one unless a special element other than address, div and p comes first. Returns false when it would close
+// one with other than implied-end elements above it.
+function closeItem(a: i32, b: i32): boolean {
+  var i = depth() - 1;
+  var steps = 0;
+  var plain = true;
+  while (true) {
+    let n = openAt(i);
+    let q = qOf(n);
+    if (q == a || q == b) break;
+    let c = catOf(n);
+    if ((c & K_SPECIAL) != 0 && q != A_ADDRESS && q != A_DIV && q != A_P) return true;
+    if ((c & K_IMPLIED_END) == 0) plain = false;
+    steps = steps + 1;
+    if (steps > ITEM_WALK) {
+      bail(FAST_BAIL_DEEP);
+      return false;
+    }
+    i = i - 1;
+  }
+  if (!plain) return false;
+  while (depth() > i) pop();
+  return true;
+}
+
+export function fastBegin(): void {
+  oplogBegin();
+  result = FAST_OK;
+  skipLF = false;
+  pOpen = 0;
+  liOpen = 0;
+  ddOpen = 0;
+  aOpen = 0;
+  push(newNode(NK_FRAGMENT, A_HTML, atomCat(A_HTML) & HTML_CAT_MASK));
+}
+
+// "In body" characters: NULs are dropped.
+export function fastText(off: i32, len: i32): void {
+  if (result != FAST_OK) return;
+  var b = inBase + off;
+  if (skipLF) {
+    skipLF = false;
+    if (getU8(b) == 10) b = b + 1;
+  }
+  let e = inBase + off + len;
+  while (b < e) {
+    let q = scan(b, e, SCAN_NUL);
+    if (q > b) insertText(current(), -1, b - inBase, q - b);
+    b = q + 1;
+  }
+}
+
+export function fastStartTag(): i32 {
+  if (result != FAST_OK) return S_STOP;
+  skipLF = false;
+  let g = (atomCat(getI32(T_ATOM)) >> 16) & 63;
+  if (g == 0 || g == BS_FORMATTING) {
+    push(insert());
+    return S_DATA;
+  }
+  if (g == BS_VOID || g == BS_INPUT || g == BS_PARAM) {
+    insert();
+    return S_DATA;
+  }
+  if (g == BS_A) {
+    if (aOpen > 0) return bail(FAST_BAIL_NEST);
+    push(insert());
+    return S_DATA;
+  }
+  if (g == BS_LI) {
+    if (liOpen > 0 && !closeItem(A_LI, A_LI)) return bail(FAST_BAIL_CLOSE);
+  } else if (g == BS_DDDT) {
+    if (ddOpen > 0 && !closeItem(A_DD, A_DT)) return bail(FAST_BAIL_CLOSE);
+  } else if (g != BS_BLOCK && g != BS_HEADING && g != BS_PRE && g != BS_HR) {
+    return bail(FAST_BAIL_TAG);
+  }
+  if (pOpen > 0 && !closeTo(A_P)) return bail(FAST_BAIL_CLOSE);
+  if (g == BS_HR) {
+    insert();
+    return S_DATA;
+  }
+  if (g == BS_HEADING && (catOf(current()) & K_HEADING) != 0) return bail(FAST_BAIL_NEST);
+  push(insert());
+  if (g == BS_PRE) skipLF = true;
+  return S_DATA;
+}
+
+// An end tag must close the current node, except that the block, p, li, dd, dt and heading end tags generate implied
+// end tags first, so an unclosed p, li, dd or dt above their element closes with it. Other end tags stop at those
+// elements, which are special.
+export function fastEndTag(): i32 {
+  if (result != FAST_OK) return S_STOP;
+  skipLF = false;
+  if (depth() == 1) return bail(FAST_BAIL_END);
+  let n = current();
+  let a = getI32(T_ATOM);
+  if (qOf(n) != a) {
+    let g = atomCat(a) >>> 24;
+    if ((g == BE_BLOCK || g == BE_P || g == BE_LI || g == BE_DDDT || g == BE_HEADING) && closeTo(a)) return S_DATA;
+    return bail(FAST_BAIL_END);
+  }
+  if (a == 0) {
+    let len = getI32(T_NAME_LEN);
+    let e = node(n);
+    if (getI32(e + N_NLEN) != len || !sameBytes(inBase + getI32(e + N_NAME), inBase + getI32(T_NAME_OFF), len)) {
+      return bail(FAST_BAIL_END);
+    }
+  }
+  pop();
+  return S_DATA;
+}
+
+export function fastComment(): void {
+  if (result != FAST_OK) return;
+  skipLF = false;
+  insertAt(createMarkup(OP_COMMENT), current(), -1);
+}
+
+export function fastMarkup(): void {
+  bail(FAST_BAIL_MARKUP);
+}

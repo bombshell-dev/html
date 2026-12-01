@@ -10,9 +10,12 @@ world html {
   /// Parses `len` bytes at inbuf's address. `context` 0 parses a document; otherwise it is the atom id of the
   /// fragment's context element, or -1 for a name that is not an atom. `flags`: bit 0 the scripting flag, bits 1-2
   /// the context element's namespace (0 HTML, 1 SVG, 2 MathML), bit 3 the context element is an HTML integration
-  /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks).
-  /// Returns 0.
+  /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks),
+  /// bit 7 skip the fragment fast path. Returns 0.
   export parse: func(len: u32, context: s32, %flags: u32) -> s32;
+  /// How the last parse used the fragment fast path: 0 not tried, 1 it built the log, 2-7 the reason it handed the
+  /// input to the full builder (FAST_BAIL_* in engine/fast.zena). The log is the same either way.
+  export fast-result: func() -> u32;
 
   /// The op log (docs/op-log.md): its address and its length in bytes.
   export log: func() -> u32;
