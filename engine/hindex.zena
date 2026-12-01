@@ -20,7 +20,8 @@ import { regPush, regBase, regSetLen } from './token.zena';
 @external("rt", "rt_fill")
 declare function memFill(dst: i32, byte: i32, len: i32): void;
 
-let PROBE_MAX: i32 = 32;
+// Twice the longest probe a random seed gave over the corpus, WPT and every adversarial case at n = 100,000 (29).
+let PROBE_MAX: i32 = 64;
 let HEAD: i32 = 16;
 
 function slots(ix: i32): i32 {
