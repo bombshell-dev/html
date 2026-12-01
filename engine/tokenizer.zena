@@ -91,7 +91,8 @@ var bs: i32 = 0;
 var bl: i32 = 0;
 var ba: i32 = 0;
 var top: i32 = 0;
-// The current tag: end tag or not, the open attribute's record (0 while a duplicate is being dropped).
+// The current tag: end tag or not, and the open attribute's record as its offset in R_ATTR + 1 (0 while a duplicate is
+// being dropped). An offset, not an address: an error recorded inside the value grows R_ERR, which moves R_ATTR.
 var endTag: i32 = 0;
 var attr: i32 = 0;
 // The last start tag's name, for the appropriate end tag check; lastLen < 0 before any start tag.
@@ -745,13 +746,14 @@ function attrNameDone(q: i32): void {
     bBegin();
     return;
   }
-  attr = regPush(R_ATTR, ATTR_SIZE);
+  let rec = regPush(R_ATTR, ATTR_SIZE);
+  attr = rec - regBase(R_ATTR) + 1;
   setI32(T_ATTR_COUNT, n + 1);
-  setI32(attr, atom);
-  setI32(attr + 4, bs - base);
-  setI32(attr + 8, bl);
-  setI32(attr + 12, 0);
-  setI32(attr + 16, 0);
+  setI32(rec, atom);
+  setI32(rec + 4, bs - base);
+  setI32(rec + 8, bl);
+  setI32(rec + 12, 0);
+  setI32(rec + 16, 0);
   bBegin();
 }
 
@@ -783,8 +785,9 @@ function sameBytes(a: i32): boolean {
 
 function attrValueDone(): void {
   if (attr != 0) {
-    setI32(attr + 12, bs - base);
-    setI32(attr + 16, bl);
+    let a = regBase(R_ATTR) + attr - 1;
+    setI32(a + 12, bs - base);
+    setI32(a + 16, bl);
   }
   bBegin();
 }
