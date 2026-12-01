@@ -14,7 +14,10 @@ export const ENT_BASE = ATOM_END; // entities.mjs
 export const ENT_END = ENT_BASE + 40960;
 export const TREE_BASE = ENT_END; // tree.mjs: DOCTYPE quirks prefixes and other strings tree construction compares
 export const TREE_END = TREE_BASE + 4096;
-export const DATA_END = TREE_END;
+// 4 KiB of zeroed memory: tree construction's index of the stack of open elements by atom (engine/tree.zena).
+export const KEY_BASE = TREE_END;
+export const KEY_SLOTS = 1024;
+export const DATA_END = KEY_BASE + 4 * KEY_SLOTS;
 
 /** A generator's input or output broke one of its invariants. */
 export class GeneratorError extends Error {
@@ -80,6 +83,7 @@ if (import.meta.url === new URL(`file://${process.argv[1]}`).href) {
 export let SCRATCH: i32 = ${SCRATCH_BASE};
 export let TOK: i32 = ${TOK_BASE};
 export let REG: i32 = ${REG_BASE};
+export let KEY: i32 = ${KEY_BASE};
 export let DATA_END: i32 = ${DATA_END};
 // The token block (engine/token.zena). A missing DOCTYPE name or identifier has length -1.
 ${TOKEN_FIELDS.map((f, i) => `export let T_${f}: i32 = ${TOK_BASE + 4 * i};`).join('\n')}

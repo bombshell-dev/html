@@ -10,7 +10,7 @@
 import { getU8, getI32, setI32 } from './mem.zena';
 import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
 import {
-  T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF,
+  KEY, T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF,
   T_SYSTEM_LEN, T_FORCE_QUIRKS,
 } from './layout.zena';
 import {
@@ -18,14 +18,14 @@ import {
   S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
 } from './token.zena';
 import {
-  atomAt, atomCat, atomFlags, AF_SVG_TAG_ADJ, K_SPECIAL, K_SCOPE, K_LIST_SCOPE, K_BUTTON_SCOPE, K_TABLE_SCOPE,
+  ATOM_COUNT, atomAt, atomCat, atomFlags, AF_SVG_TAG_ADJ, K_SPECIAL, K_SCOPE, K_LIST_SCOPE, K_BUTTON_SCOPE, K_TABLE_SCOPE,
   K_IMPLIED_END, K_THOROUGH, K_FOSTER, K_HEADING, K_TABLE_TAG, K_BREAKOUT, BS_HTML, BS_HEAD, BS_BODY, BS_FRAMESET,
   BS_BLOCK, BS_HEADING, BS_PRE, BS_FORM, BS_LI, BS_DDDT, BS_PLAINTEXT, BS_BUTTON, BS_A, BS_FORMATTING, BS_NOBR,
   BS_APPLET, BS_TABLE, BS_VOID, BS_INPUT, BS_PARAM, BS_HR, BS_IMAGE, BS_TEXTAREA, BS_XMP, BS_IFRAME, BS_NOEMBED,
   BS_NOSCRIPT, BS_SELECT, BS_OPTION, BS_OPTGROUP, BS_RB, BS_RP, BS_MATH, BS_SVG, BS_IGNORE, BE_BODY, BE_HTML,
   BE_BLOCK, BE_FORM, BE_P, BE_LI, BE_DDDT, BE_HEADING, BE_FORMATTING, BE_APPLET, BE_BR, A_A, A_ADDRESS,
   A_ANNOTATION_XML, A_BASE, A_BASEFONT, A_BGSOUND, A_BODY, A_BR, A_BUTTON, A_CAPTION, A_COL, A_COLGROUP, A_COLOR,
-  A_DD, A_DIV, A_DT, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET, A_HEAD, A_HTML, A_IFRAME, A_IMG, A_INPUT, A_LI,
+  A_DD, A_DIV, A_DT, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET, A_H1, A_H2, A_H6, A_HEAD, A_HTML, A_IFRAME, A_IMG, A_INPUT, A_LI,
   A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR, A_NOEMBED, A_NOFRAMES, A_NOSCRIPT, A_OPTGROUP, A_OPTION, A_P,
   A_PLAINTEXT, A_RTC, A_RUBY, A_SCRIPT, A_SELECT, A_SIZE, A_STYLE, A_SVG, A_TABLE, A_TBODY, A_TD, A_TEMPLATE,
   A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR, A_TYPE, A_XMP,
@@ -34,7 +34,7 @@ import {
   L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN,
 } from './treedata.zena';
 import {
-  NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, C_HTML_IP,
+  NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, C_HTML_IP,
   C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf, kindOf, qOf, catOf, newNode,
   insertAt, removeNode, moveChildren, matchCI, sameBytes, tokenAttr, tokenAttrIs, elementCat, createElement,
   cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, documentHasDoctype, insertText, createMarkup,
@@ -105,30 +105,124 @@ var tokState: i32 = 0;
 var templates: i32 = 0;
 var pendNonWs: boolean = false;
 
+// The stack of open elements is indexed so scope checks are constant time: each entry holds its node, the index of
+// the entry below it with the same HTML atom, and for each kind of scope boundary the index of the last boundary at
+// or below it (-1: none). KEY holds the index of the topmost entry per HTML atom. Pushing and popping keep both
+// exact; removing or inserting below the top marks them stale until the next query rebuilds them.
+let OE_SIZE: i32 = 32;
+let OE_PREV: i32 = 4;
+let OE_SCOPE: i32 = 8;
+let OE_LIST: i32 = 12;
+let OE_BUTTON: i32 = 16;
+let OE_TABLE: i32 = 20;
+let OE_SPECIAL: i32 = 24;
+// The last special element other than address, div and p: where the li, dd and dt start tags stop looking.
+let OE_LI: i32 = 28;
+
+var indexStale: boolean = false;
+// Open HTML elements whose names are not atoms, which only a name comparison can find.
+var unkeyed: i32 = 0;
+
+function entry(i: i32): i32 {
+  return regBase(R_OPEN) + i * OE_SIZE;
+}
+
 function depth(): i32 {
-  return regLen(R_OPEN) >> 2;
+  return regLen(R_OPEN) >> 5;
 }
 
 function openAt(i: i32): i32 {
-  return getI32(regBase(R_OPEN) + i * 4);
+  return getI32(entry(i));
 }
 
 function current(): i32 {
-  return getI32(regBase(R_OPEN) + regLen(R_OPEN) - 4);
+  return getI32(regBase(R_OPEN) + regLen(R_OPEN) - OE_SIZE);
 }
 
 function currentQ(): i32 {
   return qOf(current());
 }
 
+function keyed(q: i32): boolean {
+  return q > 0 && (q >> 16) == NS_HTML;
+}
+
+function boundary(c: i32, bits: i32, i: i32, below: i32): i32 {
+  if ((c & bits) != 0) return i;
+  return below;
+}
+
+// Fills entry i's index fields from entry i - 1 and KEY.
+function fill(i: i32): void {
+  let e = entry(i);
+  let id = getI32(e);
+  let q = qOf(id);
+  let c = catOf(id);
+  var b = -1;
+  var bl = -1;
+  var bb = -1;
+  var bt = -1;
+  var bs = -1;
+  var bli = -1;
+  if (i > 0) {
+    let d = e - OE_SIZE;
+    b = getI32(d + OE_SCOPE);
+    bl = getI32(d + OE_LIST);
+    bb = getI32(d + OE_BUTTON);
+    bt = getI32(d + OE_TABLE);
+    bs = getI32(d + OE_SPECIAL);
+    bli = getI32(d + OE_LI);
+  }
+  setI32(e + OE_SCOPE, boundary(c, K_SCOPE, i, b));
+  setI32(e + OE_LIST, boundary(c, K_SCOPE | K_LIST_SCOPE, i, bl));
+  setI32(e + OE_BUTTON, boundary(c, K_SCOPE | K_BUTTON_SCOPE, i, bb));
+  setI32(e + OE_TABLE, boundary(c, K_TABLE_SCOPE, i, bt));
+  setI32(e + OE_SPECIAL, boundary(c, K_SPECIAL, i, bs));
+  if ((c & K_SPECIAL) != 0 && q != A_ADDRESS && q != A_DIV && q != A_P) bli = i;
+  setI32(e + OE_LI, bli);
+  var prev = -1;
+  if (keyed(q)) {
+    prev = getI32(KEY + q * 4);
+    setI32(KEY + q * 4, i);
+  }
+  setI32(e + OE_PREV, prev);
+}
+
+function freshIndex(): void {
+  if (!indexStale) return;
+  var a = 0;
+  while (a < ATOM_COUNT + 1) {
+    setI32(KEY + a * 4, -1);
+    a = a + 1;
+  }
+  var i = 0;
+  while (i < depth()) {
+    fill(i);
+    i = i + 1;
+  }
+  indexStale = false;
+}
+
+function opened(id: i32, delta: i32): void {
+  setI32(node(id) + N_OPEN, delta);
+  let q = qOf(id);
+  if (q == A_TEMPLATE) templates = templates + delta * 2 - 1;
+  else if (q == 0) unkeyed = unkeyed + delta * 2 - 1;
+}
+
 function push(id: i32): void {
-  setI32(regPush(R_OPEN, 4), id);
-  if (qOf(id) == A_TEMPLATE) templates = templates + 1;
+  setI32(regPush(R_OPEN, OE_SIZE), id);
+  opened(id, 1);
+  if (!indexStale) fill(depth() - 1);
 }
 
 function pop(): void {
-  if (currentQ() == A_TEMPLATE) templates = templates - 1;
-  regSetLen(R_OPEN, regLen(R_OPEN) - 4);
+  let e = regBase(R_OPEN) + regLen(R_OPEN) - OE_SIZE;
+  let id = getI32(e);
+  let q = qOf(id);
+  if (!indexStale && keyed(q)) setI32(KEY + q * 4, getI32(e + OE_PREV));
+  opened(id, 0);
+  regSetLen(R_OPEN, regLen(R_OPEN) - OE_SIZE);
 }
 
 // Pops until the stack has n entries.
@@ -137,33 +231,59 @@ function popTo(n: i32): void {
 }
 
 function removeOpenAt(i: i32): void {
-  if (qOf(openAt(i)) == A_TEMPLATE) templates = templates - 1;
+  if (i == depth() - 1) {
+    pop();
+    return;
+  }
+  opened(openAt(i), 0);
   let b = regBase(R_OPEN);
   let len = regLen(R_OPEN);
-  memMove(b + i * 4, b + i * 4 + 4, len - i * 4 - 4);
-  regSetLen(R_OPEN, len - 4);
+  memMove(b + i * OE_SIZE, b + (i + 1) * OE_SIZE, len - (i + 1) * OE_SIZE);
+  regSetLen(R_OPEN, len - OE_SIZE);
+  indexStale = true;
 }
 
 function insertOpenAt(i: i32, id: i32): void {
-  regPush(R_OPEN, 4);
+  if (i == depth()) {
+    push(id);
+    return;
+  }
+  regPush(R_OPEN, OE_SIZE);
   let b = regBase(R_OPEN);
   let len = regLen(R_OPEN);
-  memMove(b + i * 4 + 4, b + i * 4, len - i * 4 - 4);
-  setI32(b + i * 4, id);
-  if (qOf(id) == A_TEMPLATE) templates = templates + 1;
+  memMove(b + (i + 1) * OE_SIZE, b + i * OE_SIZE, len - (i + 1) * OE_SIZE);
+  setI32(b + i * OE_SIZE, id);
+  opened(id, 1);
+  indexStale = true;
+}
+
+// Puts el in place of the entry at i, which has the same qualified atom and category word, so the index holds.
+function replaceOpenAt(i: i32, el: i32): void {
+  opened(openAt(i), 0);
+  setI32(entry(i), el);
+  opened(el, 1);
+}
+
+function isOpen(id: i32): boolean {
+  return getI32(node(id) + N_OPEN) != 0;
 }
 
 function openIndex(id: i32): i32 {
+  if (!isOpen(id)) return -1;
   var i = depth() - 1;
-  while (i >= 0 && openAt(i) != id) i = i - 1;
+  while (openAt(i) != id) i = i - 1;
   return i;
 }
 
-// The index of the last HTML element with qualified atom q on the stack, or -1.
-function openIndexQ(q: i32): i32 {
-  var i = depth() - 1;
-  while (i >= 0 && qOf(openAt(i)) != q) i = i - 1;
-  return i;
+// The index of the topmost HTML element with atom a on the stack, or -1.
+function openIndexQ(a: i32): i32 {
+  freshIndex();
+  return getI32(KEY + a * 4);
+}
+
+function maxIndex(a: i32, b: i32): i32 {
+  if (a > b) return a;
+  return b;
 }
 
 function popUntilQ(q: i32): void {
@@ -174,6 +294,28 @@ function popUntilQ(q: i32): void {
 function removeOpen(id: i32): void {
   let i = openIndex(id);
   if (i >= 0) removeOpenAt(i);
+}
+
+// Whether no boundary of the scope at field (OE_SCOPE, OE_LIST, OE_BUTTON, OE_TABLE) is above the entry at index i.
+function inScopeAt(i: i32, field: i32): boolean {
+  if (i < 0) return false;
+  freshIndex();
+  return i >= getI32(entry(depth() - 1) + field);
+}
+
+function inScope(a: i32, field: i32): boolean {
+  return inScopeAt(openIndexQ(a), field);
+}
+
+// The index of the topmost HTML h1-h6 element, or -1.
+function headingIndex(): i32 {
+  var i = openIndexQ(A_H1);
+  var a = A_H2;
+  while (a <= A_H6) {
+    i = maxIndex(i, openIndexQ(a));
+    a = a + 1;
+  }
+  return i;
 }
 
 function afeLen(): i32 {
@@ -256,41 +398,6 @@ function inTemplateContents(): boolean {
   return templates > 0 || ctxQ == A_TEMPLATE;
 }
 
-// Whether an element with qualified atom q is in the scope whose boundary elements have a category bit in mask.
-function inScope(q: i32, mask: i32): boolean {
-  var i = depth() - 1;
-  while (i >= 0) {
-    let n = openAt(i);
-    if (qOf(n) == q) return true;
-    if ((catOf(n) & mask) != 0) return false;
-    i = i - 1;
-  }
-  return false;
-}
-
-function inScopeNode(id: i32, mask: i32): boolean {
-  var i = depth() - 1;
-  while (i >= 0) {
-    let n = openAt(i);
-    if (n == id) return true;
-    if ((catOf(n) & mask) != 0) return false;
-    i = i - 1;
-  }
-  return false;
-}
-
-// Whether an HTML element with a category bit in bits is in scope.
-function inScopeCat(bits: i32, mask: i32): boolean {
-  var i = depth() - 1;
-  while (i >= 0) {
-    let c = catOf(openAt(i));
-    if ((c & bits) != 0) return true;
-    if ((c & mask) != 0) return false;
-    i = i - 1;
-  }
-  return false;
-}
-
 // Generates implied end tags (thoroughly with K_THOROUGH in bits), except for elements with qualified atom except.
 function impliedEnd(bits: i32, except: i32): void {
   while (true) {
@@ -306,7 +413,7 @@ function closeP(): void {
 }
 
 function closePInButtonScope(): void {
-  if (inScope(A_P, K_SCOPE | K_BUTTON_SCOPE)) closeP();
+  if (inScope(A_P, OE_BUTTON)) closeP();
 }
 
 function matchAny(p: i32, n: i32, list: i32, prefix: boolean): boolean {
@@ -331,12 +438,7 @@ function place(override: i32): void {
   if (target < 0) target = current();
   locRef = -1;
   if (foster && (catOf(target) & K_FOSTER) != 0) {
-    var i = depth() - 1;
-    while (i >= 0) {
-      let q = qOf(openAt(i));
-      if (q == A_TEMPLATE || q == A_TABLE) break;
-      i = i - 1;
-    }
+    let i = maxIndex(openIndexQ(A_TEMPLATE), openIndexQ(A_TABLE));
     if (i < 0) {
       target = openAt(0);
     } else {
@@ -427,11 +529,11 @@ function reconstruct(): void {
   let n = afeLen();
   if (n == 0) return;
   let last = afeAt(n - 1);
-  if (last == MARKER || openIndex(last) >= 0) return;
+  if (last == MARKER || isOpen(last)) return;
   var i = n - 1;
   while (i > 0) {
     let e = afeAt(i - 1);
-    if (e == MARKER || openIndex(e) >= 0) break;
+    if (e == MARKER || isOpen(e)) break;
     i = i - 1;
   }
   while (i < n) {
@@ -478,7 +580,7 @@ function adoption(subject: i32): boolean {
       afeRemoveAt(fi);
       return true;
     }
-    if (!inScopeNode(fe, K_SCOPE)) return true;
+    if (!inScopeAt(si, OE_SCOPE)) return true;
     var fbi = si + 1;
     while (fbi < depth() && (catOf(openAt(fbi)) & K_SPECIAL) == 0) fbi = fbi + 1;
     if (fbi >= depth()) {
@@ -509,7 +611,7 @@ function adoption(subject: i32): boolean {
       }
       let ne = cloneElement(nd);
       afeSet(ai, ne);
-      setI32(regBase(R_OPEN) + idx * 4, ne);
+      replaceOpenAt(idx, ne);
       nd = ne;
       if (!bookmarkMoved) {
         afeRemoveAt(afeIndex(BOOKMARK));
@@ -1100,17 +1202,12 @@ function startBody(): void {
   }
   if (g == BS_LI || g == BS_DDDT) {
     framesetOk = false;
-    var i = depth() - 1;
-    while (i >= 0) {
-      let n = openAt(i);
-      let q = qOf(n);
-      if (q == A_LI && g == BS_LI || (q == A_DD || q == A_DT) && g == BS_DDDT) {
-        impliedEnd(K_IMPLIED_END, q);
-        popUntilQ(q);
-        break;
-      }
-      if ((catOf(n) & K_SPECIAL) != 0 && q != A_ADDRESS && q != A_DIV && q != A_P) break;
-      i = i - 1;
+    var i = openIndexQ(A_LI);
+    if (g == BS_DDDT) i = maxIndex(openIndexQ(A_DD), openIndexQ(A_DT));
+    if (i >= 0 && i >= getI32(entry(depth() - 1) + OE_LI)) {
+      let q = qOf(openAt(i));
+      impliedEnd(K_IMPLIED_END, q);
+      popUntilQ(q);
     }
     closePInButtonScope();
     insertHtml();
@@ -1138,7 +1235,7 @@ function startBody(): void {
   }
   if (g == BS_INPUT) {
     if (ctxQ == A_SELECT) return;
-    if (inScope(A_SELECT, K_SCOPE)) popUntilQ(A_SELECT);
+    if (inScope(A_SELECT, OE_SCOPE)) popUntilQ(A_SELECT);
     reconstruct();
     insertHtml();
     pop();
@@ -1179,7 +1276,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_BUTTON) {
-    if (inScope(A_BUTTON, K_SCOPE)) {
+    if (inScope(A_BUTTON, OE_SCOPE)) {
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(A_BUTTON);
     }
@@ -1190,7 +1287,7 @@ function startBody(): void {
   }
   if (g == BS_NOBR) {
     reconstruct();
-    if (inScope(A_NOBR, K_SCOPE)) {
+    if (inScope(A_NOBR, OE_SCOPE)) {
       if (!adoption(A_NOBR)) anyOtherEnd(A_NOBR, 0, 0);
       reconstruct();
     }
@@ -1211,7 +1308,7 @@ function startBody(): void {
   }
   if (g == BS_HR) {
     closePInButtonScope();
-    if (inScope(A_SELECT, K_SCOPE)) impliedEnd(K_IMPLIED_END, -1);
+    if (inScope(A_SELECT, OE_SCOPE)) impliedEnd(K_IMPLIED_END, -1);
     insertHtml();
     pop();
     framesetOk = false;
@@ -1249,7 +1346,7 @@ function startBody(): void {
   }
   if (g == BS_SELECT) {
     if (ctxQ == A_SELECT) return;
-    if (inScope(A_SELECT, K_SCOPE)) {
+    if (inScope(A_SELECT, OE_SCOPE)) {
       popUntilQ(A_SELECT);
       return;
     }
@@ -1259,7 +1356,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_OPTION || g == BS_OPTGROUP) {
-    if (inScope(A_SELECT, K_SCOPE)) {
+    if (inScope(A_SELECT, OE_SCOPE)) {
       if (g == BS_OPTION) impliedEnd(K_IMPLIED_END, A_OPTGROUP);
       else impliedEnd(K_IMPLIED_END, -1);
     } else if (currentQ() == A_OPTION) {
@@ -1270,7 +1367,7 @@ function startBody(): void {
     return;
   }
   if (g == BS_RB || g == BS_RP) {
-    if (inScope(A_RUBY, K_SCOPE)) {
+    if (inScope(A_RUBY, OE_SCOPE)) {
       if (g == BS_RB) impliedEnd(K_IMPLIED_END, -1);
       else impliedEnd(K_IMPLIED_END, A_RTC);
     }
@@ -1335,7 +1432,7 @@ function startTable(): void {
     return;
   }
   if (a == A_TABLE) {
-    if (!inScope(A_TABLE, K_TABLE_SCOPE)) return;
+    if (!inScope(A_TABLE, OE_TABLE)) return;
     popUntilQ(A_TABLE);
     resetMode();
     start();
@@ -1365,7 +1462,7 @@ function startTable(): void {
 function startCaption(): void {
   let a = getI32(T_ATOM);
   if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
-    if (!inScope(A_CAPTION, K_TABLE_SCOPE)) return;
+    if (!inScope(A_CAPTION, OE_TABLE)) return;
     impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(A_CAPTION);
     clearToMarker();
@@ -1424,7 +1521,7 @@ function startTableBody(): void {
 }
 
 function tableBodyInScope(): boolean {
-  return inScope(A_TBODY, K_TABLE_SCOPE) || inScope(A_THEAD, K_TABLE_SCOPE) || inScope(A_TFOOT, K_TABLE_SCOPE);
+  return inScope(A_TBODY, OE_TABLE) || inScope(A_THEAD, OE_TABLE) || inScope(A_TFOOT, OE_TABLE);
 }
 
 function startRow(): void {
@@ -1437,7 +1534,7 @@ function startRow(): void {
     return;
   }
   if (a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
-    if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+    if (!inScope(A_TR, OE_TABLE)) return;
     clearToContext(A_TR, -1, -1);
     pop();
     mode = M_IN_TABLE_BODY;
@@ -1449,13 +1546,7 @@ function startRow(): void {
 
 function closeCell(): void {
   impliedEnd(K_IMPLIED_END, -1);
-  var i = depth() - 1;
-  while (i >= 0) {
-    let q = qOf(openAt(i));
-    if (q == A_TD || q == A_TH) break;
-    i = i - 1;
-  }
-  popTo(i);
+  popTo(maxIndex(openIndexQ(A_TD), openIndexQ(A_TH)));
   clearToMarker();
   mode = M_IN_ROW;
 }
@@ -1463,7 +1554,7 @@ function closeCell(): void {
 function startCell(): void {
   let a = getI32(T_ATOM);
   if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
-    if (!inScope(A_TD, K_TABLE_SCOPE) && !inScope(A_TH, K_TABLE_SCOPE)) return;
+    if (!inScope(A_TD, OE_TABLE) && !inScope(A_TH, OE_TABLE)) return;
     closeCell();
     start();
     return;
@@ -1490,6 +1581,14 @@ function startTemplate(): void {
 
 // "Any other end tag" in body, for the tag with atom a (0: the name at nameOff/nameLen, relative to the input).
 function anyOtherEnd(a: i32, nameOff: i32, nameLen: i32): void {
+  if (a != 0) {
+    let t = openIndexQ(a);
+    if (t < 0 || t < getI32(entry(depth() - 1) + OE_SPECIAL)) return;
+    impliedEnd(K_IMPLIED_END, a);
+    popTo(t);
+    return;
+  }
+  if (unkeyed == 0) return;
   var i = depth() - 1;
   while (i >= 0) {
     let n = openAt(i);
@@ -1517,7 +1616,7 @@ function end(): void {
   let a = getI32(T_ATOM);
   if (m == M_IN_CELL) {
     if (a == A_TD || a == A_TH) {
-      if (!inScope(a, K_TABLE_SCOPE)) return;
+      if (!inScope(a, OE_TABLE)) return;
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(a);
       clearToMarker();
@@ -1526,7 +1625,7 @@ function end(): void {
     }
     if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML) return;
     if (a == A_TABLE || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
-      if (!inScope(a, K_TABLE_SCOPE)) return;
+      if (!inScope(a, OE_TABLE)) return;
       closeCell();
       end();
       return;
@@ -1541,14 +1640,14 @@ function end(): void {
   }
   if (m == M_IN_ROW) {
     if (a == A_TR) {
-      if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+      if (!inScope(A_TR, OE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
       return;
     }
     if (a == A_TABLE) {
-      if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+      if (!inScope(A_TR, OE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
@@ -1556,7 +1655,7 @@ function end(): void {
       return;
     }
     if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
-      if (!inScope(a, K_TABLE_SCOPE) || !inScope(A_TR, K_TABLE_SCOPE)) return;
+      if (!inScope(a, OE_TABLE) || !inScope(A_TR, OE_TABLE)) return;
       clearToContext(A_TR, -1, -1);
       pop();
       mode = M_IN_TABLE_BODY;
@@ -1569,7 +1668,7 @@ function end(): void {
   }
   if (m == M_IN_TABLE_BODY) {
     if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
-      if (!inScope(a, K_TABLE_SCOPE)) return;
+      if (!inScope(a, OE_TABLE)) return;
       clearToContext(A_TBODY, A_TFOOT, A_THEAD);
       pop();
       mode = M_IN_TABLE;
@@ -1594,7 +1693,7 @@ function end(): void {
   }
   if (m == M_IN_CAPTION) {
     if (a == A_CAPTION || a == A_TABLE) {
-      if (!inScope(A_CAPTION, K_TABLE_SCOPE)) return;
+      if (!inScope(A_CAPTION, OE_TABLE)) return;
       impliedEnd(K_IMPLIED_END, -1);
       popUntilQ(A_CAPTION);
       clearToMarker();
@@ -1723,7 +1822,7 @@ function endHead(): void {
 function endTable(): void {
   let a = getI32(T_ATOM);
   if (a == A_TABLE) {
-    if (!inScope(A_TABLE, K_TABLE_SCOPE)) return;
+    if (!inScope(A_TABLE, OE_TABLE)) return;
     popUntilQ(A_TABLE);
     resetMode();
     return;
@@ -1750,7 +1849,7 @@ function endBody(): void {
     return;
   }
   if (g == BE_BLOCK || g == BE_APPLET || g == BE_DDDT) {
-    if (!inScope(a, K_SCOPE)) return;
+    if (!inScope(a, OE_SCOPE)) return;
     if (g == BE_DDDT) impliedEnd(K_IMPLIED_END, a);
     else impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(a);
@@ -1758,25 +1857,25 @@ function endBody(): void {
     return;
   }
   if (g == BE_P) {
-    if (!inScope(A_P, K_SCOPE | K_BUTTON_SCOPE)) insertSynthetic(A_P);
+    if (!inScope(A_P, OE_BUTTON)) insertSynthetic(A_P);
     closeP();
     return;
   }
   if (g == BE_LI) {
-    if (!inScope(A_LI, K_SCOPE | K_LIST_SCOPE)) return;
+    if (!inScope(A_LI, OE_LIST)) return;
     impliedEnd(K_IMPLIED_END, A_LI);
     popUntilQ(A_LI);
     return;
   }
   if (g == BE_HEADING) {
-    if (!inScopeCat(K_HEADING, K_SCOPE)) return;
+    if (!inScopeAt(headingIndex(), OE_SCOPE)) return;
     impliedEnd(K_IMPLIED_END, -1);
     while ((catOf(current()) & K_HEADING) == 0) pop();
     pop();
     return;
   }
   if (g == BE_BODY || g == BE_HTML) {
-    if (!inScope(A_BODY, K_SCOPE)) return;
+    if (!inScope(A_BODY, OE_SCOPE)) return;
     mode = M_AFTER_BODY;
     if (g == BE_HTML) end();
     return;
@@ -1785,12 +1884,12 @@ function endBody(): void {
     if (!inTemplateContents()) {
       let n = formPtr;
       formPtr = -1;
-      if (n < 0 || !inScopeNode(n, K_SCOPE)) return;
+      if (n < 0 || !inScopeAt(openIndex(n), OE_SCOPE)) return;
       impliedEnd(K_IMPLIED_END, -1);
       removeOpen(n);
       return;
     }
-    if (!inScope(A_FORM, K_SCOPE)) return;
+    if (!inScope(A_FORM, OE_SCOPE)) return;
     impliedEnd(K_IMPLIED_END, -1);
     popUntilQ(A_FORM);
     return;
@@ -1947,6 +2046,9 @@ export function treeInitialState(): i32 {
 export function treeBegin(): void {
   oplogBegin();
   templates = 0;
+  unkeyed = 0;
+  indexStale = true;
+  freshIndex();
   headPtr = -1;
   formPtr = -1;
   framesetOk = true;

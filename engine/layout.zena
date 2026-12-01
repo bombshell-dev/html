@@ -2,7 +2,8 @@
 export let SCRATCH: i32 = 1920;
 export let TOK: i32 = 1984;
 export let REG: i32 = 2048;
-export let DATA_END: i32 = 59648;
+export let KEY: i32 = 59648;
+export let DATA_END: i32 = 63744;
 // The token block (engine/token.zena). A missing DOCTYPE name or identifier has length -1.
 export let T_NAME_OFF: i32 = 1984;
 export let T_NAME_LEN: i32 = 1988;

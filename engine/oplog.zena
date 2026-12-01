@@ -42,8 +42,9 @@ export let NK_OTHER: i32 = 4;
 
 // A mirror record: links (-1 for none), kind, qualified atom, category word, the name's (offset, length) for an
 // element whose name is not an atom, its attribute records' byte offset in R_OUT and count, and AUX: a template's
-// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them.
-let NODE_SIZE: i32 = 52;
+// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them; OPEN belongs to the
+// builder (1 while the node is on its stack of open elements).
+let NODE_SIZE: i32 = 56;
 export let N_PARENT: i32 = 0;
 export let N_FIRST: i32 = 4;
 export let N_LAST: i32 = 8;
@@ -57,6 +58,7 @@ export let N_NLEN: i32 = 36;
 let N_ATTR: i32 = 40;
 let N_NATTR: i32 = 44;
 export let N_AUX: i32 = 48;
+export let N_OPEN: i32 = 52;
 
 let ATTR_WORDS: i32 = 5;
 
@@ -129,6 +131,7 @@ export function newNode(kind: i32, q: i32, cat: i32): i32 {
   setI32(n + N_ATTR, 0);
   setI32(n + N_NATTR, 0);
   setI32(n + N_AUX, -1);
+  setI32(n + N_OPEN, 0);
   return id;
 }
 
