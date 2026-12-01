@@ -6,9 +6,10 @@ shipping engine (tree construction writing an op log, [Tree construction](#tree-
 `build/tokens.wasm`, the tokenizer test engine (the token-stream sink). The tokenizer sections below measure
 `tokens.wasm` as phase 1 built it.
 
-Current size of `tokens.wasm`: **36,546 B raw / 19,295 B gzip -9 / 16,910 B brotli -11**, zero imports. It grew
+Current size of `tokens.wasm`: **37,290 B raw / 19,674 B gzip -9 / 17,280 B brotli -11**, zero imports. It grew
 by 727 B raw and 344 B gzip since the phase 1 numbers below because it links the same atom table as `html.wasm`,
-which now carries tree construction's category words.
+which now carries tree construction's category words, and by 744 B raw and 379 B gzip more for the names table
+that finds duplicate attributes on a tag with many ([Algorithmic complexity](#algorithmic-complexity)).
 
 Throughput is measured with `node scripts/bench.ts 15` on `vendor/corpus` (`scripts/corpus.sh`: three WHATWG spec
 pages, two Wikipedia articles and one MDN page, 3.21 MB), Node 24.16, Apple Silicon, median of 15 alternating
@@ -73,9 +74,9 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 Everything in this section is for `build/html.wasm`: the tokenizer with tree construction (`engine/tree.zena`) as
 its sink, writing the op log described in [op-log.md](op-log.md).
 
-Current size: **56,274 B raw / 26,381 B gzip -9 / 23,306 B brotli -11**, zero imports. `src/wasm.ts` (brotli -11
-and Z85) is 30,065 B. Tree construction adds about 19.7 KB raw and 7.1 KB gzip to the tokenizer. `wasm-opt
---metrics` reports 25,632 B of memory data and 141 functions; the largest function is 2,363 B, well inside V8's
+Current size: **59,528 B raw / 27,789 B gzip -9 / 24,562 B brotli -11**, zero imports. `src/wasm.ts` (brotli -11
+and Z85) is 31,635 B. Tree construction adds about 22.2 KB raw and 8.1 KB gzip to the tokenizer. `wasm-opt
+--metrics` reports 25,632 B of memory data and 152 functions; the largest function is 2,406 B, well inside V8's
 baseline tier.
 
 Throughput with `node scripts/bench-tree.ts 15` on the same corpus, same machine, median of 15 alternating rounds,
@@ -83,10 +84,10 @@ three runs:
 
 | Engine | Median | Throughput |
 | --- | --- | --- |
-| `html.wasm`, UTF-8 bytes in, op log out | 9.0-9.4 ms | 342-357 MB/s |
-| `parse()`: string in (`encodeInto`), log and text copied out | 13.4-13.7 ms | 235-239 MB/s |
-| `parse()` then `replay()` into plain JS objects (`test/dom.ts`) | 39-43 ms | 75-82 MB/s |
-| parse5 8.1.1 `parse()`, default tree adapter | 96-105 ms | 31-33 MB/s |
+| `html.wasm`, UTF-8 bytes in, op log out | 9.3-9.6 ms | 333-347 MB/s |
+| `parse()`: string in (`encodeInto`), log and text copied out | 13.8-14.8 ms | 217-232 MB/s |
+| `parse()` then `replay()` into plain JS objects (`test/dom.ts`) | 37-45 ms | 72-87 MB/s |
+| parse5 8.1.1 `parse()`, default tree adapter | 96-109 ms | 29-33 MB/s |
 
 The engine is 11x parse5, and the full path to JS objects is 2.4x parse5. Replay costs about 27 ms of the 40: it
 decodes every string with `TextDecoder` and allocates an object per node, which a DOM host pays in any design. The
@@ -108,7 +109,7 @@ parse5 8.1.
 | **Bookmark as a list entry.** The adoption agency algorithm's bookmark is a sentinel entry in the list of active formatting elements, so moving and replacing it are list operations with no index bookkeeping. | No cost. |
 | **U+FFFD at the arena's start.** Foreign content's NUL replacement points there, so every string in the log lies between `inbuf()` and `textEnd()` and a host copies one range. | 4 bytes per parse. |
 | **The op log is the last region.** Growing it never moves another region. | Not measured. |
-| **An indexed stack of open elements.** Each entry records the index of the last boundary of each scope kind at or below it, and a table keyed by atom (`KEY`, 4 KiB of zeroed memory) holds the topmost entry per HTML atom with a chain to the next one down. Every scope check, "pop until", the li/dd/dt walk, and "any other end tag" for an atom are constant time. Removing or inserting below the top (the adoption agency, `</form>`) marks the index stale and the next query rebuilds it. A count of open elements whose names are not atoms ends "any other end tag" for such a name early when there are none. | 200,000 nested `div`s: 21.9 s to 18 ms (the scope check for `p` walked the whole stack per tag). 50,000 nested `span`s then 50,000 `</sarcasm>`: 3.5 s to 7 ms. Corpus within noise. +737 B raw, +236 B brotli. |
+| **An indexed stack of open elements.** First version: per entry, the index of the last boundary of each scope kind at or below it, and the topmost entry per HTML atom in `KEY`. Every scope check, "pop until", the li/dd/dt walk, and "any other end tag" for an atom are constant time. Removing or inserting below the top marked the index stale for a rebuild. The current index is in [Algorithmic complexity](#algorithmic-complexity). | 200,000 nested `div`s: 21.9 s to 18 ms (the scope check for `p` walked the whole stack per tag). 50,000 nested `span`s then 50,000 `</sarcasm>`: 3.5 s to 7 ms. Corpus within noise. +737 B raw, +236 B brotli. |
 | **The log writer is its own module** (`engine/oplog.zena`): records, text merging and the mirror, apart from the insertion modes, so the innerHTML fast path can drive the same writer. | 55,495 / 26,008 / 22,951 B before the split; +39 B raw, +155 B brotli from code layout, same function count and speed. |
 | `-Oz`, re-checked on this engine. | `-O2` 56,570 / 26,049 / 23,000 B, `-Os` 55,575 / 26,035 / 22,972 B, `-Oz` 55,534 / 26,051 / 23,106 B. Two alternating runs: `-Oz` 373-381, `-Os` 365-367, `-O2` 355-358 MB/s. `-Oz` is smallest raw and fastest; `-Os` would save 134 B of brotli. |
 
@@ -121,9 +122,9 @@ on anything outside the subset. The pieces it needs are in place:
   there.
 - `engine/oplog.zena` writes every record and keeps the mirror, so both builders emit the same log for the same
   tree.
-- `treeBegin` resets all builder state by zeroing region lengths and a few globals, and `tokenize` resets the
-  tokenizer and lays the regions out again, so a bail reparses from byte 0 in the same instance at the cost of the
-  bytes already parsed.
+- `treeBegin` resets all builder state by zeroing region lengths and a few globals and filling `KEY`'s 3,584 index
+  heads with one `memory.fill`, and `tokenize` resets the tokenizer and lays the regions out again, so a bail
+  reparses from byte 0 in the same instance at the cost of the bytes already parsed.
 - What is missing is a way to stop the tokenizer mid-input. A start or end tag hook already returns the tokenizer
   state to continue in, so a stop state that `resume` returns on is a one-line addition when the fast path lands.
 
@@ -135,22 +136,83 @@ on anything outside the subset. The pieces it needs are in place:
 
 ### Algorithmic complexity
 
-parse5 8.1 hardens its parser against inputs that make the spec's algorithms quadratic, and this engine does not
-match it everywhere yet. Times for 50,000 repetitions on the same machine:
+The engine parses untrusted `innerHTML`, so every path through tree construction has to be near-linear in the input.
+`test/adversarial.ts` builds one input per loop the algorithm has (the list of active formatting elements, the
+adoption agency, every walk of the stack of open elements, the table and template modes, attributes, and a few
+tokenizer states) at a size proportional to n. `node scripts/adversarial.ts [--parse5]` times each at n = 10,000 and
+100,000 and flags growth past 30x. `test/complexity.test.ts` runs each at n = 50,000 against a 500 ms bound: every
+case takes under 40 ms here, and every quadratic path it caught took 4 s or more at that size, so a reintroduced one
+fails CI. Each fix below kept the WPT and tokenizer suites as they were and left the op log byte-identical: an
+oracle compared the op log, the replayed tree and the errors of the build before and after on the corpus (scripting
+on and off, and as a `body` fragment), every WPT tree input in its own context, every adversarial case at four
+sizes, and 30,000 random tag-soup fragments in seven contexts.
 
-| Input | `html.wasm` | parse5 |
+The rows this section listed as open, at 50,000 repetitions (best of three):
+
+| Input | Before | After | parse5 8.1 |
+| --- | --- | --- | --- |
+| `<p><button>` then `<div>` x n | 2.9 ms | 3.0 ms | 23.6 ms |
+| `<ul>`, `<span>` x n, `<li>` x n | 6.4 ms | 6.3 ms | 26.7 ms |
+| `<b id=N>x` with n distinct ids | 6,762 ms | 6.6 ms | 59.9 ms |
+| `<svg>`, `<g>` x n, `</x>` x n | 4,401 ms | 4.1 ms | 39.1 ms |
+| `<b>`, `<div>` x n, `</b>` x 100 | 316 ms | 2.9 ms | 14.0 ms |
+| `<x-a>` x n, `</x-b>` x n | 11,150 ms | 4.8 ms | 34.1 ms |
+
+Every adversarial case that grew faster than linearly, at n = 10,000 and 100,000 ("skipped": the small run took over
+200 ms, so the large one was not run):
+
+| Case | Before | After |
 | --- | --- | --- |
-| `<p><button>` then `<div>` x 50,000 | 8 ms | 27 ms |
-| `<ul>`, `<span>` x 50,000, `<li>` x 50,000 | 9 ms | 55 ms |
-| `<b id=N>x` with 50,000 distinct ids | 6.9 s | 100 ms |
-| `<svg>`, `<g>` x 50,000, `</x>` x 50,000 | 4.4 s | 51 ms |
-| `<b>`, `<div>` x 50,000, `</b>` x 100 | 345 ms | 21 ms |
+| noah distinct (`<b id=N>x`) | 274 ms / 30.7 s | 4.3 / 21.5 ms |
+| noah earliest deep | 417 ms / 52.9 s | 2.5 / 27.7 ms |
+| noah wide attributes (4 identical tags, n/4 attributes) | 73 ms / 6.5 s | 7.8 / 16.1 ms |
+| noah in cell | 268 ms / 31.1 s | 1.6 / 16.3 ms |
+| adoption climb (`<b>`, n `<div>`, n/8 `</b>`) | 871 ms / skipped | 3.1 / 17.5 ms |
+| adoption removals | 1,528 ms / skipped | 4.7 / 24.5 ms |
+| adoption deep list | 447 ms / skipped | 2.1 / 19.3 ms |
+| adoption clones | 315 ms / skipped | 2.6 / 16.0 ms |
+| adoption nested | 1,630 ms / skipped | 2.9 / 25.8 ms |
+| a start in table (parse5: 209 ms / skipped) | 466 ms / skipped | 2.9 / 23.2 ms |
+| foreign end walk | 169 ms / 32.8 s | 1.3 / 9.6 ms |
+| foreign html end walk | 206 ms / skipped | 1.2 / 10.0 ms |
+| custom end walk | 556 ms / skipped | 1.3 / 11.5 ms |
+| reset mode table | 519 ms / skipped | 2.9 / 20.3 ms |
+| reset mode template | 623 ms / skipped | 2.6 / 23.5 ms |
+| table in table | 1,175 ms / skipped | 4.4 / 25.4 ms |
+| form removal | 919 ms / skipped | 2.8 / 26.6 ms |
+| templates at eof | stack overflow from 20,000 | 1.4 / 11.2 ms |
+| many attributes | 128 ms / 11.6 s | 0.9 / 14.0 ms |
+| svg attributes | 200 ms / 25.2 s | 1.0 / 8.0 ms |
+| html merges (`<html aN>` x n) | 167 ms / 18.3 s | 1.5 / 10.9 ms |
+| body merges | 170 ms / 17.4 s | 1.2 / 9.8 ms |
+| html merge wide (2 tags, n/2 attributes) | 76 ms / 6.6 s | 0.9 / 6.7 ms |
 
-The three slow rows are the Noah's Ark scan over the list of active formatting elements (parse5 indexes it by tag and
-attribute set), the end tag walk in foreign content (which needs the stack index keyed by lowercase name across
-namespaces), and the adoption agency's mid-stack edits (each forces a full index rebuild; parse5 leaves holes). A
-deep stack of custom elements with unmatched custom end tags is also still quadratic: names that are not atoms
-would need interning into the index.
+The fixes, in commit order:
+
+| Fix | Measurement |
+| --- | --- |
+| **EOF closes templates in a loop.** `other` reprocessed the EOF token by recursing, one frame per open template. | 20,000 open templates overflowed the stack; 100,000 now take 11 ms. |
+| **Stack slots with holes.** An open element keeps its slot until popped; removing one from the middle leaves the slot empty, and entries link to the live entries below and above. Each entry sits on a doubly linked chain per key (`KEY`, now 14 KiB of zeroed memory): HTML elements by atom, SVG and MathML elements by lowercase atom (one chain, as foreign end tags match either), and other names through an interned names table (`engine/names.zena`: append-only records and an open-addressed index, emptied with the regions). The adoption agency's last step moves only the furthest block and the clones directly below it down one slot, so the clone of the formatting element takes the furthest block's slot and nothing above moves (parse5 8.1's `replaceFormattingElement`). "Reset the insertion mode" takes the topmost of the 14 atoms its rules name, and foreign content's end tag walk becomes "the topmost foreign element with this name, if no HTML element is above it". | The foreign, custom, reset mode, table in table and form removal rows above. |
+| **No hierarchy check in the adoption agency.** It walked up from the common ancestor looking for last node. An open element is never a DOM ancestor of one below it on the stack (new elements are leaves pushed on top, and the agency only moves nodes under elements below them), and the target is, or is the parent of, an element below last node. | adoption climb: 139 ms / 16.1 s to 4.3 / 24.1 ms. Removing the check changed no output on the oracle's inputs. |
+| **A linked list of active formatting elements.** Records in R_AFE with a free list; a node's `N_AFE` (a new mirror word) holds its record. Each element entry is on a chain per atom, newest first, so "the last element after the last marker with this tag" is a load plus a depth check (an entry's depth counts the markers before it), and on its Noah's Ark class (same atom, attributes and depth), oldest first, found by a hash of the attribute set. The bookmark is the record the clone is entered after. Both orders hold because the list keeps open elements in stack order, which parse5 8.1 relies on as well. | The noah and remaining adoption rows above. |
+| **Duplicate attributes through the names table past eight.** The tokenizer compared every attribute name with every earlier one on the tag. Past 8, it stamps the names in the table and checks the stamp. | many attributes and svg attributes above. |
+| **html and body merges by name.** The names table marks which names the html and body elements carry (two fields per name), set up on the first merge, so a merge checks each new attribute once instead of every earlier attribute and every earlier merge. `sameAttrs` for a Noah's Ark class pairs attributes by name the same way past eight. | The merge rows above. |
+| **Counts instead of class chains.** Per stack entry, the open scope boundaries, special elements and li-stopping special elements at or below it, and the slot of the topmost HTML element at or below it, so "is one above this entry" compares two counts. Only removing a form or head element from the middle recounts the entries above it, which were all pushed after it. | Corpus 280-285 to 290-306 MB/s against chains per class (three alternating runs of 21 rounds; 334-345 MB/s before the stack changes). |
+| **Arks only past three.** Entries after the last marker join Noah's Ark classes only once there are three of them, as no class can need a removal before. A marker saves the outer count. Most documents never hash an attribute. | Corpus 290-306 to 339-348 MB/s: every `<a href>` hashed its URL. |
+| **One `memory.fill` empties the index tables.** A loop storing -1 into `KEY`'s 3,584 heads cost 1.6 µs per parse. `rt_fill` (`engine/rt.wat`) writes 0xff bytes instead. | `<b>x</b>`, parsed 200,000 times: 2.20 to 0.42 µs per parse (0.56 µs before these changes, whose loop filled 560 heads). |
+
+Net: corpus throughput within noise of before (333-347 against 321-344 MB/s, three alternating runs of 21 rounds); a
+tiny parse is faster (0.42 against 0.56 µs); `html.wasm` +3,254 B raw, +1,408 B gzip, +1,256 B brotli; `tokens.wasm`
++744 B raw, +379 B gzip, +360 B brotli.
+
+Remaining limits:
+
+- **Reconstruction is quadratic in output.** `<p><i id=N>x</p>` repeated n times reopens every earlier `i` in each
+  paragraph, n²/2 elements, as the spec requires (Noah's Ark only bounds identical elements). 4,000 repetitions
+  build 8,010,004 nodes in 884 ms, linear in the tree it builds; parse5 takes 14.7 s.
+- **The hashes are fixed.** The names table and the Noah's Ark index use unseeded hashes (FNV-1a, and a murmur3
+  finalizer over a sum), so input crafted to collide degrades their lookups to linear probes. parse5 relies on V8's
+  seeded string hashing; a seed would have to come from the host.
 
 ### Not yet measured
 
