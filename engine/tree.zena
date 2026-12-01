@@ -107,31 +107,31 @@ var pendNonWs: boolean = false;
 
 // The stack of open elements, indexed so every question the algorithm asks of it is constant time. Each open element
 // has a slot in R_OPEN; slots rise from the bottom, and an element removed from the middle leaves its slot empty
-// instead of moving the ones above it, so entries link to the live entries below and above them. An entry also sits
-// on doubly linked chains, by slot, which make the topmost open element of a kind one load:
-// - its key's chain: HTML elements by atom, SVG and MathML elements by lowercase atom (one chain for both, as
-//   foreign content's end tags match either), and any other element by its interned name (engine/names.zena);
-// - one chain per class: scope boundaries, special elements, the special elements that end the li, dd and dt
-//   start tags' search (all but address, div and p), and HTML elements.
+// instead of moving the ones above it, so entries link to the live entries below and above them. Each entry holds:
+// - its place on a doubly linked chain of the entries with its key, by slot: HTML elements by atom, SVG and MathML
+//   elements by lowercase atom (one chain for both, as foreign content's end tags match either), and any other
+//   element by its interned name (engine/names.zena), so the topmost open element with a name is one load;
+// - the open scope boundaries, special elements, and special elements that end the li, dd and dt start tags' search
+//   (all but address, div and p) at or below it, so whether one is above an entry is a comparison of counts;
+// - the slot of the topmost HTML element at or below it.
+// Only removing a special element or scope boundary from the middle (a form or head element) updates the entries
+// above it, and those were all pushed after it.
 // N_OPEN holds an open element's slot + 1.
-let OE_SIZE: i32 = 56;
+let OE_SIZE: i32 = 40;
 let OE_NODE: i32 = 0;
 let OE_BELOW: i32 = 4;
 let OE_ABOVE: i32 = 8;
 let OE_KEY: i32 = 12;
-// Each chain is a pair of fields, the next lower then the next higher entry's slot (-1: none).
-let OE_KEY_CHAIN: i32 = 16;
-let OE_SCOPE_CHAIN: i32 = 24;
-let OE_SPECIAL_CHAIN: i32 = 32;
-let OE_LI_CHAIN: i32 = 40;
-let OE_HTML_CHAIN: i32 = 48;
+// The next lower, then higher, entry with the key (-1: none).
+let OE_KEY_LO: i32 = 16;
+let OE_KEY_HI: i32 = 20;
+let OE_SCOPES: i32 = 24;
+let OE_SPECIALS: i32 = 28;
+let OE_LI_STOPS: i32 = 32;
+let OE_HTML: i32 = 36;
 
-// KEY's layout (scripts/gen/layout.mjs): chain heads, each the topmost entry's slot (-1: none).
+// KEY's layout (scripts/gen/layout.mjs): each key's topmost entry's slot (-1: none).
 let KEY_FOREIGN: i32 = 1024;
-let H_SCOPE: i32 = KEY + 2048 * 4;
-let H_SPECIAL: i32 = H_SCOPE + 4;
-let H_LI: i32 = H_SCOPE + 8;
-let H_HTML: i32 = H_SCOPE + 12;
 let KEY_HEADS_END: i32 = 3584;
 // Keys from here on are interned names: (record << 1 | foreign) + KEY_NAME.
 let KEY_NAME: i32 = 4096;
@@ -225,79 +225,58 @@ function tagKey(foreign: i32): i32 {
   return (r << 1 | foreign) + KEY_NAME;
 }
 
-// The class chains id's element is on, as bits of 1 << (chain field - OE_SCOPE_CHAIN >> 3).
-function classes(id: i32): i32 {
+// The number of entries above slot s that the count at field f counts.
+function countAbove(s: i32, f: i32): i32 {
+  return getI32(entry(topSlot) + f) - getI32(entry(s) + f);
+}
+
+// Sets the counts and topmost HTML element of the entry at slot s from the live entry below it.
+function count(s: i32): void {
+  let e = entry(s);
+  let id = getI32(e);
   let c = catOf(id);
   let q = qOf(id);
-  var m = 0;
-  if ((c & K_SCOPE) != 0) m = 1;
+  let lo = getI32(e + OE_BELOW);
+  var scopes = 0;
+  var specials = 0;
+  var stops = 0;
+  var html = -1;
+  if (lo >= 0) {
+    let d = entry(lo);
+    scopes = getI32(d + OE_SCOPES);
+    specials = getI32(d + OE_SPECIALS);
+    stops = getI32(d + OE_LI_STOPS);
+    html = getI32(d + OE_HTML);
+  }
+  if ((c & K_SCOPE) != 0) scopes = scopes + 1;
   if ((c & K_SPECIAL) != 0) {
-    m = m | 2;
-    if (q != A_ADDRESS && q != A_DIV && q != A_P) m = m | 4;
+    specials = specials + 1;
+    if (q != A_ADDRESS && q != A_DIV && q != A_P) stops = stops + 1;
   }
-  if (q >> 16 == NS_HTML) m = m | 8;
-  return m;
+  if (q >> 16 == NS_HTML) html = s;
+  setI32(e + OE_SCOPES, scopes);
+  setI32(e + OE_SPECIALS, specials);
+  setI32(e + OE_LI_STOPS, stops);
+  setI32(e + OE_HTML, html);
 }
 
-function classHead(bit: i32): i32 {
-  if (bit == 1) return H_SCOPE;
-  if (bit == 2) return H_SPECIAL;
-  if (bit == 4) return H_LI;
-  return H_HTML;
-}
-
-function classField(bit: i32): i32 {
-  if (bit == 1) return OE_SCOPE_CHAIN;
-  if (bit == 2) return OE_SPECIAL_CHAIN;
-  if (bit == 4) return OE_LI_CHAIN;
-  return OE_HTML_CHAIN;
-}
-
-// Puts the entry at slot s on top of the chain at field f whose head is at address h.
-function chainPush(s: i32, f: i32, h: i32): void {
-  let top = getI32(h);
-  setI32(entry(s) + f, top);
-  setI32(entry(s) + f + 4, -1);
-  if (top >= 0) setI32(entry(top) + f + 4, s);
-  setI32(h, s);
-}
-
-function chainCut(s: i32, f: i32, h: i32): void {
+function keyCut(s: i32): void {
   let e = entry(s);
-  let lo = getI32(e + f);
-  let hi = getI32(e + f + 4);
-  if (lo >= 0) setI32(entry(lo) + f + 4, hi);
-  if (hi >= 0) setI32(entry(hi) + f, lo);
-  else setI32(h, lo);
+  let lo = getI32(e + OE_KEY_LO);
+  let hi = getI32(e + OE_KEY_HI);
+  if (lo >= 0) setI32(entry(lo) + OE_KEY_HI, hi);
+  if (hi >= 0) setI32(entry(hi) + OE_KEY_LO, lo);
+  else setI32(headAddr(getI32(e + OE_KEY)), lo);
 }
 
-// Points the neighbours of the entry just copied into slot s at s.
-function chainMoved(s: i32, f: i32, h: i32): void {
+// Points the key chain neighbours of the entry just written at slot s at s.
+function keyLink(s: i32): void {
   let e = entry(s);
-  let lo = getI32(e + f);
-  let hi = getI32(e + f + 4);
-  if (lo >= 0) setI32(entry(lo) + f + 4, s);
-  if (hi >= 0) setI32(entry(hi) + f, s);
-  else setI32(h, s);
-}
-
-// Applies op (0: push, 1: cut, 2: moved) to every chain the entry at slot s is on.
-function chains(s: i32, op: i32): void {
-  let e = entry(s);
-  let key = getI32(e + OE_KEY);
-  chainOp(s, OE_KEY_CHAIN, headAddr(key), op);
-  let m = classes(getI32(e));
-  var bit = 1;
-  while (bit <= 8) {
-    if ((m & bit) != 0) chainOp(s, classField(bit), classHead(bit), op);
-    bit = bit << 1;
-  }
-}
-
-function chainOp(s: i32, f: i32, h: i32, op: i32): void {
-  if (op == 0) chainPush(s, f, h);
-  else if (op == 1) chainCut(s, f, h);
-  else chainMoved(s, f, h);
+  let lo = getI32(e + OE_KEY_LO);
+  let hi = getI32(e + OE_KEY_HI);
+  if (lo >= 0) setI32(entry(lo) + OE_KEY_HI, s);
+  if (hi >= 0) setI32(entry(hi) + OE_KEY_LO, s);
+  else setI32(headAddr(getI32(e + OE_KEY)), s);
 }
 
 function opened(id: i32, slot: i32): void {
@@ -319,15 +298,24 @@ function push(id: i32): void {
   setI32(e + OE_KEY, key);
   if (topSlot >= 0) setI32(entry(topSlot) + OE_ABOVE, s);
   topSlot = s;
-  chains(s, 0);
+  count(s);
+  let h = headAddr(key);
+  let lo = getI32(h);
+  setI32(entry(s) + OE_KEY_LO, lo);
+  setI32(entry(s) + OE_KEY_HI, -1);
+  if (lo >= 0) setI32(entry(lo) + OE_KEY_HI, s);
+  setI32(h, s);
   opened(id, s);
 }
 
 function pop(): void {
   let s = topSlot;
-  chains(s, 1);
-  opened(nodeAt(s), -1);
-  topSlot = below(s);
+  let e = entry(s);
+  let lo = getI32(e + OE_KEY_LO);
+  setI32(headAddr(getI32(e + OE_KEY)), lo);
+  if (lo >= 0) setI32(entry(lo) + OE_KEY_HI, -1);
+  opened(getI32(e), -1);
+  topSlot = getI32(e + OE_BELOW);
   if (topSlot >= 0) setI32(entry(topSlot) + OE_ABOVE, -1);
   regSetLen(R_OPEN, (topSlot + 1) * OE_SIZE);
 }
@@ -344,13 +332,28 @@ function removeOpen(id: i32): void {
     pop();
     return;
   }
-  chains(s, 1);
+  keyCut(s);
   opened(id, -1);
   let lo = below(s);
   let hi = above(s);
   setI32(entry(hi) + OE_BELOW, lo);
   if (lo >= 0) setI32(entry(lo) + OE_ABOVE, hi);
   setI32(entry(s), -1);
+  let c = catOf(id);
+  if ((c & (K_SCOPE | K_SPECIAL)) != 0) {
+    var a = hi;
+    while (a >= 0) {
+      count(a);
+      a = above(a);
+    }
+  } else if (qOf(id) >> 16 == NS_HTML) {
+    // Only the foreign elements directly above it had it as their topmost HTML element.
+    var a = hi;
+    while (a >= 0 && getI32(entry(a) + OE_HTML) == s) {
+      count(a);
+      a = above(a);
+    }
+  }
 }
 
 // Puts el in place of the open element old, which has the same qualified atom and category word.
@@ -379,11 +382,11 @@ function popUntilQ(q: i32): void {
 // Whether no boundary of the scope kind is above the entry at slot i.
 function inScopeAt(i: i32, kind: i32): boolean {
   if (i < 0) return false;
-  var b = getI32(H_SCOPE);
-  if (kind == SCOPE_LIST) b = maxSlot(b, maxSlot(keyTop(A_OL), keyTop(A_UL)));
-  else if (kind == SCOPE_BUTTON) b = maxSlot(b, keyTop(A_BUTTON));
-  else if (kind == SCOPE_TABLE) b = maxSlot(keyTop(A_HTML), maxSlot(keyTop(A_TABLE), keyTop(A_TEMPLATE)));
-  return i >= b;
+  if (kind == SCOPE_TABLE) return i >= maxSlot(keyTop(A_HTML), maxSlot(keyTop(A_TABLE), keyTop(A_TEMPLATE)));
+  if (countAbove(i, OE_SCOPES) != 0) return false;
+  if (kind == SCOPE_LIST) return i >= maxSlot(keyTop(A_OL), keyTop(A_UL));
+  if (kind == SCOPE_BUTTON) return i >= keyTop(A_BUTTON);
+  return true;
 }
 
 function inScope(a: i32, kind: i32): boolean {
@@ -401,58 +404,51 @@ function headingIndex(): i32 {
   return i;
 }
 
-// Moves the entry at slot from down to the empty slot to, keeping its chains and links in order.
+// Moves the entry at slot from down to the empty slot to, keeping its key chain in order.
 function moveDown(from: i32, to: i32): void {
   memMove(entry(to), entry(from), OE_SIZE);
   setI32(entry(from), -1);
   setI32(node(nodeAt(to)) + N_OPEN, to + 1);
-  chains(to, 2);
+  keyLink(to);
 }
 
 // The adoption agency's last stack step: removes the formatting element fe and opens el, a clone of it, directly
 // above the furthest block at slot fbs. The inner loop left only clones open between them, none with fe's atom (the
 // list of active formatting elements keeps open elements in stack order, so such a clone would have been fe).
 // The furthest block, with the clones directly below it, moves down one slot into the space below, so el takes
-// the furthest block's slot and nothing above it moves. The furthest block is an HTML element, as a special
-// foreign element would be a scope boundary above fe.
+// the furthest block's slot and nothing above it moves. All of these are HTML elements and only the furthest block
+// is special (a special foreign element would be a scope boundary above fe), so the entries above keep their counts
+// and the slot they name as their topmost HTML element.
 function replaceFormatting(fe: i32, fbs: i32, el: i32): void {
   let fes = slotOf(fe);
   let key = getI32(entry(fes) + OE_KEY);
-  let keyHi = getI32(entry(fes) + OE_KEY_CHAIN + 4);
+  let keyHi = getI32(entry(fes) + OE_KEY_HI);
   removeOpen(fe);
   let hi = above(fbs);
   var free = fbs - 1;
   while (free > fes && nodeAt(free) >= 0) free = free - 1;
-  let lo = below(free + 1);
+  var prev = below(free + 1);
+  if (prev >= 0) setI32(entry(prev) + OE_ABOVE, free);
   var s = free + 1;
   while (s <= fbs) {
     moveDown(s, s - 1);
+    setI32(entry(s - 1) + OE_BELOW, prev);
+    setI32(entry(s - 1) + OE_ABOVE, s);
+    count(s - 1);
+    prev = s - 1;
     s = s + 1;
   }
-  s = free;
-  var prev = lo;
-  while (s < fbs) {
-    setI32(entry(s) + OE_BELOW, prev);
-    setI32(entry(s) + OE_ABOVE, s + 1);
-    prev = s;
-    s = s + 1;
-  }
-  if (lo >= 0) setI32(entry(lo) + OE_ABOVE, free);
   let e = entry(fbs);
   setI32(e, el);
   setI32(e + OE_BELOW, fbs - 1);
   setI32(e + OE_ABOVE, hi);
   setI32(e + OE_KEY, key);
-  if (hi >= 0) setI32(entry(hi) + OE_BELOW, fbs);
   var keyLo = getI32(headAddr(key));
-  if (keyHi >= 0) keyLo = getI32(entry(keyHi) + OE_KEY_CHAIN);
-  setI32(e + OE_KEY_CHAIN, keyLo);
-  setI32(e + OE_KEY_CHAIN + 4, keyHi);
-  chainMoved(fbs, OE_KEY_CHAIN, headAddr(key));
-  let fb = fbs - 1;
-  setI32(e + OE_HTML_CHAIN, fb);
-  setI32(e + OE_HTML_CHAIN + 4, getI32(entry(fb) + OE_HTML_CHAIN + 4));
-  chainMoved(fbs, OE_HTML_CHAIN, H_HTML);
+  if (keyHi >= 0) keyLo = getI32(entry(keyHi) + OE_KEY_LO);
+  setI32(e + OE_KEY_LO, keyLo);
+  setI32(e + OE_KEY_HI, keyHi);
+  keyLink(fbs);
+  count(fbs);
   opened(el, fbs);
 }
 
@@ -1498,7 +1494,7 @@ function startBody(): void {
     framesetOk = false;
     var i = openIndexQ(A_LI);
     if (g == BS_DDDT) i = maxSlot(openIndexQ(A_DD), openIndexQ(A_DT));
-    if (i >= 0 && i >= getI32(H_LI)) {
+    if (i >= 0 && countAbove(i, OE_LI_STOPS) == 0) {
       let q = qOf(nodeAt(i));
       impliedEnd(K_IMPLIED_END, q);
       popUntilQ(q);
@@ -1880,7 +1876,7 @@ function anyOtherEnd(a: i32): void {
   if (a == 0) key = tagKey(0);
   if (key < 0) return;
   let t = keyTop(key);
-  if (t < 0 || t < getI32(H_SPECIAL)) return;
+  if (t < 0 || countAbove(t, OE_SPECIALS) != 0) return;
   impliedEnd(K_IMPLIED_END, qOf(nodeAt(t)));
   popTo(t);
 }
@@ -2270,7 +2266,7 @@ function foreignEnd(): void {
   let key = tagKey(1);
   var m = -1;
   if (key >= 0) m = keyTop(key);
-  if (m > getI32(H_HTML)) {
+  if (m >= 0 && m > getI32(entry(topSlot) + OE_HTML)) {
     popTo(m);
     return;
   }
