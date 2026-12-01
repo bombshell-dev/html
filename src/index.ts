@@ -145,7 +145,9 @@ export class OpLogError extends Error {
 let engine: Exports | undefined;
 const atomNames: string[] = [];
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// ignoreBOM keeps a U+FEFF at the start of a string, which is ordinary text everywhere but the start of a stream.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const strictDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
 
 function instance(): Exports {
 	engine ??= new WebAssembly.Instance(new WebAssembly.Module(wasmBytes()), {})
@@ -215,23 +217,79 @@ function run(len: number, options: ParseOptions): OpLog {
 	};
 }
 
+/**
+ * Block size for the byte to UTF-16 offset table, as a shift. A string's offset is a byte offset, so the host
+ * decodes the whole text once and slices it, which needs each offset in code units. The table holds the unit count
+ * at the start of every block, shifted left once, with the low bit set when the block has a non-ASCII byte.
+ */
+const BLOCK_SHIFT = 5;
+const BLOCK = 1 << BLOCK_SHIFT;
+
+function unitTable(bytes: Uint8Array): Int32Array {
+	const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2);
+	const full = bytes.length >> BLOCK_SHIFT;
+	const table = new Int32Array(full + 1);
+	let units = 0;
+	for (let k = 0; k < full; k++) {
+		const w = k * (BLOCK / 4);
+		const high =
+			(words[w]! | words[w + 1]! | words[w + 2]! | words[w + 3]! | words[w + 4]! | words[w + 5]! | words[w + 6]! | words[w + 7]!) &
+			0x80808080;
+		if (high === 0) {
+			table[k] = units << 1;
+			units += BLOCK;
+		} else {
+			table[k] = (units << 1) | 1;
+			for (let j = k << BLOCK_SHIFT, end = j + BLOCK; j < end; j++) units += unitsOf(bytes[j]!);
+		}
+	}
+	table[full] = (units << 1) | 1;
+	return table;
+}
+
+// The code units a byte adds to valid UTF-8: its lead byte decides, a continuation adds none.
+const unitsOf = (b: number): number => (b < 0x80 ? 1 : b >= 0xf0 ? 2 : b >= 0xc0 ? 1 : 0);
+
 /** Applies an op log to a sink. Returns the nodes by id; node 0 is the root. */
 export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 	const x = instance();
-	const { ops, text } = log;
-	const str = (off: number, len: number): string =>
-		len <= 0 ? '' : decoder.decode(text.subarray(off, off + len));
-	const word = (i: number): number => ops[i] ?? 0;
+	const { ops } = log;
+	let bytes = log.text;
+	if (bytes.byteOffset & 3) bytes = bytes.slice();
+	// Decoded once. Every string then slices it: by byte offset when the text is ASCII, through the table when it
+	// is not. Text that is not valid UTF-8 falls back to decoding each string.
+	let all = '';
+	let table: Int32Array | null = null;
+	let whole = true;
+	try {
+		all = strictDecoder.decode(bytes);
+		if (all.length !== bytes.length) table = unitTable(bytes);
+	} catch {
+		whole = false;
+	}
+	const unit = (off: number): number => {
+		const e = table![off >> BLOCK_SHIFT]!;
+		let u = e >> 1;
+		if (e & 1) for (let j = off & ~(BLOCK - 1); j < off; j++) u += unitsOf(bytes[j]!);
+		else u += off & (BLOCK - 1);
+		return u;
+	};
+	const str = (off: number, len: number): string => {
+		if (len <= 0) return '';
+		if (!whole) return decoder.decode(bytes.subarray(off, off + len));
+		if (table === null) return all.substring(off, off + len);
+		const start = unit(off);
+		return all.substring(start, unit(off + len));
+	};
 	const nodes: N[] = [sink.createRoot(log.fragment)];
 	let next = 1;
-	const node = (id: number): N => nodes[id] as N;
 	const attrs = (at: number, n: number): Attribute[] => {
 		const list: Attribute[] = [];
 		for (let k = 0; k < n; k++) {
 			const r = at + k * 5;
-			const a = word(r);
+			const a = ops[r]!;
 			const id = a & 0xffff;
-			const name = id ? atomName(x, id) : str(word(r + 1), word(r + 2));
+			const name = id ? atomName(x, id) : str(ops[r + 1]!, ops[r + 2]!);
 			const namespace = ATTR_NS[a >>> 16] ?? null;
 			const colon = namespace ? name.indexOf(':') : -1;
 			list.push({
@@ -239,73 +297,71 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 				namespace,
 				prefix: colon < 0 ? null : name.slice(0, colon),
 				localName: colon < 0 ? name : name.slice(colon + 1),
-				value: str(word(r + 3), word(r + 4)),
+				value: str(ops[r + 3]!, ops[r + 4]!),
 			});
 		}
 		return list;
 	};
 	const created = (n: N, parent: number): void => {
 		nodes[next++] = n;
-		if (parent >= 0) sink.insert(node(parent), n, null);
+		if (parent >= 0) sink.insert(nodes[parent] as N, n, null);
 	};
+	const end = ops.length;
 	let i = 0;
-	while (i < ops.length) {
-		const head = word(i);
+	while (i < end) {
+		const head = ops[i]!;
 		const code = head & 0xff;
 		if (code === Op.Element) {
-			const atom = word(i + 2);
-			const n = word(i + 5);
-			const name = atom ? atomName(x, atom) : str(word(i + 3), word(i + 4));
+			const atom = ops[i + 2]!;
+			const n = ops[i + 5]!;
+			const name = atom ? atomName(x, atom) : str(ops[i + 3]!, ops[i + 4]!);
 			const ns = ELEMENT_NS[head >>> 8] ?? Namespace.HTML;
-			created(sink.createElement(name, ns, attrs(i + 6, n)), word(i + 1));
+			created(sink.createElement(name, ns, attrs(i + 6, n)), ops[i + 1]!);
 			i += 6 + n * 5;
 		} else if (code === Op.Text) {
-			created(sink.createText(str(word(i + 2), word(i + 3))), word(i + 1));
+			created(sink.createText(str(ops[i + 2]!, ops[i + 3]!)), ops[i + 1]!);
 			i += 4;
 		} else if (code === Op.Comment) {
-			created(sink.createComment(str(word(i + 2), word(i + 3))), word(i + 1));
+			created(sink.createComment(str(ops[i + 2]!, ops[i + 3]!)), ops[i + 1]!);
 			i += 4;
 		} else if (code === Op.Insert) {
-			const ref = word(i + 3);
-			sink.insert(node(word(i + 1)), node(word(i + 2)), ref < 0 ? null : node(ref));
+			const ref = ops[i + 3]!;
+			sink.insert(nodes[ops[i + 1]!] as N, nodes[ops[i + 2]!] as N, ref < 0 ? null : (nodes[ref] as N));
 			i += 4;
 		} else if (code === Op.AppendText) {
-			sink.appendText(node(word(i + 1)), str(word(i + 2), word(i + 3)));
+			sink.appendText(nodes[ops[i + 1]!] as N, str(ops[i + 2]!, ops[i + 3]!));
 			i += 4;
 		} else if (code === Op.Content) {
-			nodes[next++] = sink.templateContents(node(word(i + 1)));
+			nodes[next++] = sink.templateContents(nodes[ops[i + 1]!] as N);
 			i += 2;
 		} else if (code === Op.Remove) {
-			sink.remove(node(word(i + 1)));
+			sink.remove(nodes[ops[i + 1]!] as N);
 			i += 2;
 		} else if (code === Op.MoveChildren) {
-			sink.moveChildren(node(word(i + 1)), node(word(i + 2)));
+			sink.moveChildren(nodes[ops[i + 1]!] as N, nodes[ops[i + 2]!] as N);
 			i += 3;
 		} else if (code === Op.Doctype) {
 			created(
 				sink.createDoctype(
-					str(word(i + 2), word(i + 3)),
-					str(word(i + 4), word(i + 5)),
-					str(word(i + 6), word(i + 7)),
+					str(ops[i + 2]!, ops[i + 3]!),
+					str(ops[i + 4]!, ops[i + 5]!),
+					str(ops[i + 6]!, ops[i + 7]!),
 				),
-				word(i + 1),
+				ops[i + 1]!,
 			);
 			i += 8;
 		} else if (code === Op.ProcessingInstruction) {
 			created(
-				sink.createProcessingInstruction(
-					str(word(i + 2), word(i + 3)),
-					str(word(i + 4), word(i + 5)),
-				),
-				word(i + 1),
+				sink.createProcessingInstruction(str(ops[i + 2]!, ops[i + 3]!), str(ops[i + 4]!, ops[i + 5]!)),
+				ops[i + 1]!,
 			);
 			i += 6;
 		} else if (code === Op.AddAttributes) {
-			const n = word(i + 3);
-			sink.addAttributes(node(word(i + 1)), attrs(i + 4, n));
+			const n = ops[i + 3]!;
+			sink.addAttributes(nodes[ops[i + 1]!] as N, attrs(i + 4, n));
 			i += 4 + n * 5;
 		} else if (code === Op.Quirks) {
-			sink.setQuirksMode(QUIRKS[word(i + 1)] ?? 'quirks');
+			sink.setQuirksMode(QUIRKS[ops[i + 1]!] ?? 'quirks');
 			i += 2;
 		} else {
 			throw new OpLogError(code, i);
