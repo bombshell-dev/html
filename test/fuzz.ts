@@ -464,10 +464,16 @@ class Check extends Error {
 const SLOW_NS = 400;
 const SLOW_FLOOR_MS = 4;
 
+// The main thread's CPU time in ms, so other processes on a loaded machine do not count against a parse.
+const cpu = (): number => {
+	const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage();
+	return (user + system) / 1000;
+};
+
 function timed(x: RawExports, c: FuzzCase, extra = 0): [RawRun, number] {
-	const t = performance.now();
+	const t = cpu();
 	const run = rawParse(x, c.input, { context: c.context, flags: c.flags | extra });
-	return [run, performance.now() - t];
+	return [run, cpu() - t];
 }
 
 const work = (c: FuzzCase, run: RawRun): number => c.input.length + run.ops.length * 4 + 64;

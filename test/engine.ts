@@ -120,5 +120,12 @@ export function capMemory(bytes: Uint8Array, extra: number): Uint8Array {
 	throw new Error('the module has no memory section');
 }
 
-export const cappedModule = (extra: number): WebAssembly.Module =>
-	new WebAssembly.Module(capMemory(bytes, extra));
+const capped = new Map<number, WebAssembly.Module>();
+export function cappedModule(extra: number): WebAssembly.Module {
+	let m = capped.get(extra);
+	if (!m) {
+		m = new WebAssembly.Module(capMemory(bytes, extra));
+		capped.set(extra, m);
+	}
+	return m;
+}

@@ -36,11 +36,12 @@ console.info(line(stats));
 console.info(`kinds ${JSON.stringify(stats.kinds)}`);
 if (failures.length) mkdirSync(out, { recursive: true });
 for (const f of failures) {
+	console.error(`#${f.iteration} ${f.check}: ${f.detail} (minimizing ${f.case.input.length} bytes)`);
 	const small = minimize(f);
 	const file = join(out, `seed-${seed}-${f.iteration}.html`);
 	writeFileSync(file, small.case.input);
 	console.error(
-		`#${f.iteration} ${f.check}: ${f.detail}\n  minimized to ${small.case.input.length} of ${f.case.input.length} bytes (${small.check}: ${small.detail}), context ${JSON.stringify(f.case.context)}, flags ${f.case.flags}\n  ${file}\n  rerun: node scripts/fuzz.ts --seed ${seed} --only ${f.iteration}`,
+		`  minimized to ${small.case.input.length} of ${f.case.input.length} bytes (${small.check}: ${small.detail}), context ${JSON.stringify(f.case.context)}, flags ${f.case.flags}\n  ${file}\n  rerun: node scripts/fuzz.ts --seed ${seed} --only ${f.iteration}`,
 	);
 }
 process.exitCode = failures.length ? 1 : 0;
