@@ -73,9 +73,9 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 Everything in this section is for `build/html.wasm`: the tokenizer with tree construction (`engine/tree.zena`) as
 its sink, writing the op log described in [op-log.md](op-log.md).
 
-Current size: **55,534 B raw / 26,051 B gzip -9 / 23,106 B brotli -11**, zero imports. `src/wasm.ts` (brotli -11
-and Z85) is 29,815 B. Tree construction adds about 19 KB raw and 6.8 KB gzip to the tokenizer. `wasm-opt
---metrics` reports 25,632 B of memory data and 141 functions; the largest function is 2,258 B, well inside V8's
+Current size: **56,274 B raw / 26,381 B gzip -9 / 23,306 B brotli -11**, zero imports. `src/wasm.ts` (brotli -11
+and Z85) is 30,065 B. Tree construction adds about 19.7 KB raw and 7.1 KB gzip to the tokenizer. `wasm-opt
+--metrics` reports 25,632 B of memory data and 141 functions; the largest function is 2,363 B, well inside V8's
 baseline tier.
 
 Throughput with `node scripts/bench-tree.ts 15` on the same corpus, same machine, median of 15 alternating rounds,
@@ -83,12 +83,12 @@ three runs:
 
 | Engine | Median | Throughput |
 | --- | --- | --- |
-| `html.wasm`, UTF-8 bytes in, op log out | 8.4-9.1 ms | 353-381 MB/s |
-| `parse()`: string in (`encodeInto`), log and text copied out | 13.0 ms | 247 MB/s |
-| `parse()` then `replay()` into plain JS objects (`test/dom.ts`) | 44.7 ms | 72 MB/s |
-| parse5 8.1.1 `parse()`, default tree adapter | 94-102 ms | 32-34 MB/s |
+| `html.wasm`, UTF-8 bytes in, op log out | 9.0-9.4 ms | 342-357 MB/s |
+| `parse()`: string in (`encodeInto`), log and text copied out | 13.4-13.7 ms | 235-239 MB/s |
+| `parse()` then `replay()` into plain JS objects (`test/dom.ts`) | 39-43 ms | 75-82 MB/s |
+| parse5 8.1.1 `parse()`, default tree adapter | 96-105 ms | 31-33 MB/s |
 
-The engine is 11x parse5, and the full path to JS objects is 2.3x parse5. Replay costs about 30 ms of the 45: it
+The engine is 11x parse5, and the full path to JS objects is 2.4x parse5. Replay costs about 27 ms of the 40: it
 decodes every string with `TextDecoder` and allocates an object per node, which a DOM host pays in any design. The
 op log for the corpus is 3.27 MB, about one byte of log per byte of input.
 
@@ -108,6 +108,7 @@ parse5 8.1.
 | **Bookmark as a list entry.** The adoption agency algorithm's bookmark is a sentinel entry in the list of active formatting elements, so moving and replacing it are list operations with no index bookkeeping. | No cost. |
 | **U+FFFD at the arena's start.** Foreign content's NUL replacement points there, so every string in the log lies between `inbuf()` and `textEnd()` and a host copies one range. | 4 bytes per parse. |
 | **The op log is the last region.** Growing it never moves another region. | Not measured. |
+| **An indexed stack of open elements.** Each entry records the index of the last boundary of each scope kind at or below it, and a table keyed by atom (`KEY`, 4 KiB of zeroed memory) holds the topmost entry per HTML atom with a chain to the next one down. Every scope check, "pop until", the li/dd/dt walk, and "any other end tag" for an atom are constant time. Removing or inserting below the top (the adoption agency, `</form>`) marks the index stale and the next query rebuilds it. A count of open elements whose names are not atoms ends "any other end tag" for such a name early when there are none. | 200,000 nested `div`s: 21.9 s to 18 ms (the scope check for `p` walked the whole stack per tag). 50,000 nested `span`s then 50,000 `</sarcasm>`: 3.5 s to 7 ms. Corpus within noise. +737 B raw, +236 B brotli. |
 | **The log writer is its own module** (`engine/oplog.zena`): records, text merging and the mirror, apart from the insertion modes, so the innerHTML fast path can drive the same writer. | 55,495 / 26,008 / 22,951 B before the split; +39 B raw, +155 B brotli from code layout, same function count and speed. |
 | `-Oz`, re-checked on this engine. | `-O2` 56,570 / 26,049 / 23,000 B, `-Os` 55,575 / 26,035 / 22,972 B, `-Oz` 55,534 / 26,051 / 23,106 B. Two alternating runs: `-Oz` 373-381, `-Os` 365-367, `-O2` 355-358 MB/s. `-Oz` is smallest raw and fastest; `-Os` would save 134 B of brotli. |
 
@@ -131,6 +132,25 @@ on anything outside the subset. The pieces it needs are in place:
 | Idea | Result |
 | --- | --- |
 | `-O3` | 55,996 / 26,066 / 22,999 B and 15% slower (318 MB/s). |
+
+### Algorithmic complexity
+
+parse5 8.1 hardens its parser against inputs that make the spec's algorithms quadratic, and this engine does not
+match it everywhere yet. Times for 50,000 repetitions on the same machine:
+
+| Input | `html.wasm` | parse5 |
+| --- | --- | --- |
+| `<p><button>` then `<div>` x 50,000 | 8 ms | 27 ms |
+| `<ul>`, `<span>` x 50,000, `<li>` x 50,000 | 9 ms | 55 ms |
+| `<b id=N>x` with 50,000 distinct ids | 6.9 s | 100 ms |
+| `<svg>`, `<g>` x 50,000, `</x>` x 50,000 | 4.4 s | 51 ms |
+| `<b>`, `<div>` x 50,000, `</b>` x 100 | 345 ms | 21 ms |
+
+The three slow rows are the Noah's Ark scan over the list of active formatting elements (parse5 indexes it by tag and
+attribute set), the end tag walk in foreign content (which needs the stack index keyed by lowercase name across
+namespaces), and the adoption agency's mid-stack edits (each forces a full index rebuild; parse5 leaves holes). A
+deep stack of custom elements with unmatched custom end tags is also still quadratic: names that are not atoms
+would need interning into the index.
 
 ### Not yet measured
 
