@@ -3,7 +3,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fuzz, minimize, type FuzzStats } from '../test/fuzz.ts';
+import { rawEngine, rawParse, sameRun } from '../test/engine.ts';
+import { caseAt, fuzz, minimize, type FuzzFailure, type FuzzStats } from '../test/fuzz.ts';
 
 const args = process.argv.slice(2);
 const flag = (name: string, fallback: number): number => {
@@ -35,8 +36,33 @@ const { stats, failures } = fuzz({
 console.info(line(stats));
 console.info(`kinds ${JSON.stringify(stats.kinds)}`);
 if (failures.length) mkdirSync(out, { recursive: true });
+// A log that differs between instances depends on an earlier parse. Finds the earliest iteration that, parsed first
+// in a fresh instance (as a fragment parse or with the full builder), changes the failing input's log.
+function poisoner(f: FuzzFailure): number {
+	const o = { context: f.case.context, flags: f.case.flags };
+	const want = rawParse(rawEngine(), f.case.input, o);
+	for (let i = 0; i < f.iteration; i++) {
+		const c = caseAt(seed, i);
+		for (const extra of [0, 128]) {
+			const x = rawEngine();
+			rawParse(x, c.input, { context: c.context, flags: c.flags | extra });
+			if (!sameRun(rawParse(x, f.case.input, o), want)) return i;
+		}
+	}
+	return -1;
+}
+
 for (const f of failures) {
 	console.error(`#${f.iteration} ${f.check}: ${f.detail} (minimizing ${f.case.input.length} bytes)`);
+	if (f.check === 'instance' || f.check === 'seed' || f.check === 'memory') {
+		const p = poisoner(f);
+		if (p >= 0) {
+			const file = join(out, `seed-${seed}-${f.iteration}-after-${p}.html`);
+			mkdirSync(out, { recursive: true });
+			writeFileSync(file, caseAt(seed, p).input);
+			console.error(`  depends on iteration ${p} parsed before it (${file})`);
+		}
+	}
 	const small = minimize(f);
 	const file = join(out, `seed-${seed}-${f.iteration}.html`);
 	writeFileSync(file, small.case.input);
