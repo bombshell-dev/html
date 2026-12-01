@@ -1,7 +1,6 @@
 {
 	"name": "@bomb.sh/html",
 	"version": "0.0.0",
-	"private": true,
 	"keywords": [
 		"bombshell",
 		"html",
@@ -20,14 +19,29 @@
 		"url": "git+https://github.com/bombshell-dev/ui.git"
 	},
 	"type": "module",
+	"sideEffects": false,
 	"exports": {
 		".": "./src/index.ts",
 		"./package.json": "./package.json"
 	},
+	"files": [
+		"dist"
+	],
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/index.d.mts",
+				"import": "./dist/index.mjs"
+			},
+			"./package.json": "./package.json"
+		}
+	},
 	"scripts": {
-		"build": "./scripts/build.sh",
+		"build": "pnpm run build:engine && bsh build --dts src/index.ts",
 		"build:engine": "node scripts/engine.mjs",
 		"check:engine": "node scripts/engine.mjs --check",
+		"prepack": "test -f dist/wasm.mjs || { echo \"prepack: run pnpm build first\" >&2; exit 1; }",
 		"vendor": "./scripts/vendor.sh",
 		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run --config ../../vitest.config.mts --root . test/",
 		"bench": "node scripts/bench.ts",
