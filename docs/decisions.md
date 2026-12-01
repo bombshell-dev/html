@@ -218,3 +218,75 @@ Remaining limits:
 
 - Dropping the name string words from Element records whose atom is not 0 (two words per element).
 - Skipping the input-error pass when the host does not want errors.
+
+## Replay
+
+`node scripts/bench-tree.ts` on the same corpus, medians of alternating rounds. The machine was shared and noisy while
+these ran, so compare rows within a run. `replay()` only rows replay logs parsed beforehand. The counting sink makes
+no nodes, so it isolates replay's own work from the sink's allocation.
+
+Profile of `parse()` + `replay()` into plain objects before any change: `TextDecoder.decode` and its UTF-8 decode 31%
+(one call per string), garbage collection 12%, `encodeInto` 9%, attribute objects 5%, the engine 15%.
+
+| Row (alternating processes, 9 rounds) | Before | After |
+| --- | --- | --- |
+| `html.wasm`, UTF-8 in | 11.7 ms, 274 MB/s | 11.2 ms, 287 MB/s |
+| `parse()`, string in | 16.7 ms, 192 MB/s | 16.2 ms, 198 MB/s |
+| `parse()`, ASCII input | 16.9 ms, 190 MB/s | 12.8 ms, 251 MB/s |
+| `parse()` + `replay()`, plain objects | 53.0 ms, 61 MB/s | 38.2 ms, 84 MB/s |
+| `replay()` only, plain objects | 27.2 ms, 118 MB/s | 16.4 ms, 196 MB/s |
+| `replay()` only, counting sink | 22.1 ms, 145 MB/s | 10.0 ms, 321 MB/s |
+| parse5 `parse()` | 119.4 ms, 27 MB/s | 118.6 ms, 27 MB/s |
+
+On a quieter run the same change read 44 ms to 33 ms for `parse()` + `replay()` (72 to about 97 MB/s) and 16 ms to 8
+ms for the counting sink.
+
+### Kept
+
+- **Decode the text once.** `replay()` decodes `[inbuf, textEnd)` in one `TextDecoder.decode` call and slices the
+  result. ASCII text slices by byte offset. Other text goes through a byte to UTF-16 offset table with one entry per
+  32 bytes, built by testing eight words at a time for a high bit; a lookup counts at most 31 bytes. Building the
+  table costs 0.8 ms and the decode 1.1 ms on the corpus, against about 13 ms of per-string decoding. Text that is
+  not valid UTF-8 (`parseBytes` input) fails the fatal decoder and falls back to decoding each string. Every WPT
+  tree case and the corpus take the bulk path.
+- **Engine: the arena follows the input, not its capacity** (`engine/token.zena`, `layout` and `fffdOff`). It sat
+  after the high-water capacity, which `parse()` sets to 3 bytes per character, so the text a host copies held
+  megabytes of stale slack and could not be decoded whole. The copy shrinks from about 3x the input to 1.05-1.3x, and
+  a small parse after a large one no longer copies the large one's slack.
+- **Engine: zero the gap between the input and the arena.** Stale bytes there broke the fatal decode. At most 31
+  bytes per parse.
+- **`ignoreBOM` on the decoder.** The old per-string decoder dropped a U+FEFF at the start of every string, so
+  `<p>a<U+FEFF>b` lost it from a string that began with one. It is ordinary text and now survives (tested).
+- **Non-namespaced attributes skip the prefix split.** About 2% of replay-only time, within noise run to run, kept
+  because it is simpler to read as a fast path.
+- **ASCII input is written with a latin1 write** (`Buffer`, when it exists). V8's UTF-8 encoder runs at about 0.9
+  GB/s even on one-byte strings, so `encodeInto` costs 3.6 ms per corpus pass. A `/^[^\u0080-￿]*$/` test (1.1
+  ms, exits at the first non-ASCII character) plus `Buffer.write(html, 'latin1')` (0.12 ms) cuts the ASCII row by
+  about 20%. Non-ASCII input pays the test's early exit, which measured at most 0.3 ms.
+
+### Rejected
+
+- **Other encode routes for non-ASCII input.** `Buffer.utf8Write`, `Buffer.write`, `Buffer.from` and
+  `Buffer.byteLength` all run at the same 0.9 GB/s or slower than `encodeInto` (3.6, 3.6, 7.1 and 3.0 ms). The
+  corpus is non-ASCII throughout, so `encodeInto` stays.
+- **Other ASCII tests.** `/[\u0080-￿]/.test` 3.2 ms and `/[^\0-\x7f]/.test` 2.2 ms, against 1.1 ms for the
+  anchored negated class.
+- **Lazy strings.** Skipping decoding of a category in the counting-sink replay (6.9 ms) gives 6.6 ms without
+  non-atom names, 5.9 ms without attribute values and 5.7 ms without text data. The three together give 4.7 ms. The
+  most lazy strings could save is therefore about 2 ms of 33 ms with plain objects, before paying for the
+  `(offset, length)` bookkeeping, and the sink would receive something that is not a string. The `TreeSink`
+  contract stays eager.
+- **Cache of decoded attribute values.** A 1024-entry direct-mapped cache keyed by length and the first 8 bytes,
+  verified byte by byte, made the counting-sink replay 16% slower (7.8 against 6.7 ms). A substring of a short
+  string is cheaper than hashing and verifying it.
+- **Shared empty attribute array.** No change beyond noise, and a sink that mutates the array would corrupt it.
+- **Preallocating `nodes` with the node count.** No measurable change, and the array turns holey.
+- **Inlining `created` at the element and text sites.** Within noise, and worse on one run. V8 already inlines the
+  closures, and each sink call stays monomorphic because a parse uses one sink.
+- **Skipping the log and text copies in `parse()`.** The copies cost about 0.3 ms per 3 MB each, and they keep an
+  `OpLog` valid across later parses.
+
+### Remaining
+
+With the counting sink `replay()` spends 29% in its own loop, 20% building attributes, 17% decoding, 10% building
+the offset table and 5% in GC. With plain objects the sink's allocation is about 6 ms of the 16 ms.
