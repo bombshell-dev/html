@@ -22,5 +22,7 @@ export let SCAN_PI: i32 = 1536;
 export let SCAN_DOCTYPE_DQ: i32 = 1568;
 export let SCAN_DOCTYPE_SQ: i32 = 1600;
 export let SCAN_INPUT_ERR: i32 = 1632;
+export let SCAN_NUL: i32 = 1664;
+export let SCAN_NONWS: i32 = 1696;
 // u16 replacements for numeric character references 0x80..0x9F, 0 where the number stays.
-export let C1_TABLE: i32 = 1664;
+export let C1_TABLE: i32 = 1728;

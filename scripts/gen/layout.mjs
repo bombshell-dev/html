@@ -4,15 +4,17 @@
 // cannot declare one).
 export const CLASS_BASE = 1024; // chartable.mjs: 256-byte byte-class table
 export const SCAN_BASE = CLASS_BASE + 256; // chartable.mjs: 32-byte nibble tables for rt.wat's scan
-export const SCAN_END = SCAN_BASE + 512;
+export const SCAN_END = SCAN_BASE + 640;
 export const SCRATCH_BASE = SCAN_END; // 64 bytes the host writes small inputs into (the test's last start tag)
 export const TOK_BASE = SCRATCH_BASE + 64; // 64 bytes: the token being emitted (engine/token.zena)
-export const REG_BASE = TOK_BASE + 64; // 64 bytes: the growable regions' base, capacity and length
-export const ATOM_BASE = REG_BASE + 64; // atoms.mjs
+export const REG_BASE = TOK_BASE + 64; // 256 bytes: the growable regions' base, capacity and length
+export const ATOM_BASE = REG_BASE + 256; // atoms.mjs
 export const ATOM_END = ATOM_BASE + 12288;
 export const ENT_BASE = ATOM_END; // entities.mjs
 export const ENT_END = ENT_BASE + 40960;
-export const DATA_END = ENT_END;
+export const TREE_BASE = ENT_END; // tree.mjs: DOCTYPE quirks prefixes and other strings tree construction compares
+export const TREE_END = TREE_BASE + 4096;
+export const DATA_END = TREE_END;
 
 /** A generator's input or output broke one of its invariants. */
 export class GeneratorError extends Error {

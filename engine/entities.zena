@@ -7,7 +7,7 @@ import { CLASS, C_ALPHA, C_DIGIT } from './chartable.zena';
 export var entCp1: i32 = 0;
 export var entCp2: i32 = 0;
 
-let ENT_SECOND: i32 = 14272;
+let ENT_SECOND: i32 = 14592;
 
 function setValue(v: i32): void {
   entCp1 = v & 0x1ffff;
@@ -20,9 +20,9 @@ function alnumRun(p: i32, end: i32): i32 {
   return q - p;
 }
 
-let ENT_IDX: i32 = 14304;
-let ENT_VAL: i32 = 14438;
-let ENT_FC: i32 = 20813;
+let ENT_IDX: i32 = 14624;
+let ENT_VAL: i32 = 14758;
+let ENT_FC: i32 = 21133;
 let ENT_COUNT: i32 = 2125;
 let ENT_BLOCKS: i32 = 67;
 let ENT_B: i32 = 32;

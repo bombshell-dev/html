@@ -68,6 +68,9 @@ const SETS = {
 		0xef,
 		...range(0xf0, 0xf4),
 	],
+	// Tree construction: NULs in character data, and the first byte that is not ASCII whitespace.
+	NUL: [0],
+	NONWS: range(0, 255).filter((c) => !WS.includes(c)),
 };
 
 function nibbles(name, set) {

@@ -9,6 +9,70 @@ export let AF_SVG_ATTR_ADJ: i32 = 2;
 export let AF_MATHML_ATTR_ADJ: i32 = 4;
 // Bits NS_SHIFT and up of an atom's flags: the namespace of a foreign attribute (1 XLink, 2 XML, 3 XMLNS).
 export let AF_NS_SHIFT: i32 = 3;
+// Tree construction categories (scripts/gen/categories.mjs): atomCat(id) & K_<NAME>, and the "in body" rule groups
+// (atomCat(id) >> 16) & 63 == BS_<NAME>, atomCat(id) >>> 24 == BE_<NAME>.
+export let K_SPECIAL: i32 = 1;
+export let K_FORMATTING: i32 = 2;
+export let K_SCOPE: i32 = 4;
+export let K_LIST_SCOPE: i32 = 8;
+export let K_BUTTON_SCOPE: i32 = 16;
+export let K_TABLE_SCOPE: i32 = 32;
+export let K_IMPLIED_END: i32 = 64;
+export let K_THOROUGH: i32 = 128;
+export let K_FOSTER: i32 = 256;
+export let K_HEADING: i32 = 512;
+export let K_TABLE_TAG: i32 = 1024;
+export let K_BREAKOUT: i32 = 2048;
+export let K_MATHML_SPECIAL: i32 = 4096;
+export let K_MATHML_TEXT_IP: i32 = 8192;
+export let K_SVG_SPECIAL: i32 = 16384;
+export let BS_HTML: i32 = 1;
+export let BS_HEAD: i32 = 2;
+export let BS_BODY: i32 = 3;
+export let BS_FRAMESET: i32 = 4;
+export let BS_BLOCK: i32 = 5;
+export let BS_HEADING: i32 = 6;
+export let BS_PRE: i32 = 7;
+export let BS_FORM: i32 = 8;
+export let BS_LI: i32 = 9;
+export let BS_DDDT: i32 = 10;
+export let BS_PLAINTEXT: i32 = 11;
+export let BS_BUTTON: i32 = 12;
+export let BS_A: i32 = 13;
+export let BS_FORMATTING: i32 = 14;
+export let BS_NOBR: i32 = 15;
+export let BS_APPLET: i32 = 16;
+export let BS_TABLE: i32 = 17;
+export let BS_VOID: i32 = 18;
+export let BS_INPUT: i32 = 19;
+export let BS_PARAM: i32 = 20;
+export let BS_HR: i32 = 21;
+export let BS_IMAGE: i32 = 22;
+export let BS_TEXTAREA: i32 = 23;
+export let BS_XMP: i32 = 24;
+export let BS_IFRAME: i32 = 25;
+export let BS_NOEMBED: i32 = 26;
+export let BS_NOSCRIPT: i32 = 27;
+export let BS_SELECT: i32 = 28;
+export let BS_OPTION: i32 = 29;
+export let BS_OPTGROUP: i32 = 30;
+export let BS_RB: i32 = 31;
+export let BS_RP: i32 = 32;
+export let BS_MATH: i32 = 33;
+export let BS_SVG: i32 = 34;
+export let BS_IGNORE: i32 = 35;
+export let BE_TEMPLATE: i32 = 1;
+export let BE_BODY: i32 = 2;
+export let BE_HTML: i32 = 3;
+export let BE_BLOCK: i32 = 4;
+export let BE_FORM: i32 = 5;
+export let BE_P: i32 = 6;
+export let BE_LI: i32 = 7;
+export let BE_DDDT: i32 = 8;
+export let BE_HEADING: i32 = 9;
+export let BE_FORMATTING: i32 = 10;
+export let BE_APPLET: i32 = 11;
+export let BE_BR: i32 = 12;
 export let A_A: i32 = 1;
 export let A_ABBR: i32 = 2;
 export let A_ACRONYM: i32 = 3;
@@ -569,11 +633,12 @@ export let A_ZOOM_AND_PAN_ADJ: i32 = 557;
 export let A_DEFINITIONURL: i32 = 558;
 export let A_DEFINITION_URL_ADJ: i32 = 559;
 
-let AT_DISP: i32 = 1984;
-let AT_SLOT: i32 = 2240;
-let AT_OFF: i32 = 3264;
-let AT_FLAGS: i32 = 4386;
-let AT_TEXT: i32 = 4946;
+let AT_CAT: i32 = 2304;
+let AT_DISP: i32 = 4544;
+let AT_SLOT: i32 = 4800;
+let AT_OFF: i32 = 5824;
+let AT_FLAGS: i32 = 6946;
+let AT_TEXT: i32 = 7506;
 
 function lowBytes(w: i64, n: i32): i64 {
   if (n >= 8) return w;
@@ -600,6 +665,10 @@ export function atomAt(p: i32, n: i32): i32 {
     i = i + 8;
   }
   return id;
+}
+
+export function atomCat(id: i32): i32 {
+  return getI32(AT_CAT + id * 4);
 }
 
 export function atomFlags(id: i32): i32 {

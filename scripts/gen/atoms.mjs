@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import { ATOM_BASE, ATOM_END, GeneratorError, dataModule, engineFile } from './layout.mjs';
 
+import { BITS, BODY_END, BODY_START } from './categories.mjs';
 import { ADJUST, NAMES } from './names.mjs';
 
 // Atoms in id order (id = index + 1). An adjusted entry becomes its lowercase atom, flagged with its adjustments
@@ -76,7 +77,34 @@ for (const b of order) {
 	disp[b] = d;
 }
 
-// Layout at ATOM_BASE: displacement (u8 per bucket), slot -> id (u16), id -> text end (u16, so an i32 read at id
+// Tree construction's categories (categories.mjs) as one u32 per id: BITS from bit 0, the "in body" start tag rule
+// in bits 16-21 and end tag rule in bits 24-31.
+const cat = Buffer.alloc(4 * (ordered.length + 1));
+const idOf = (name) => {
+	const a = ordered.find((x) => x.name === name && x.hashed === (name === name.toLowerCase()));
+	if (!a)
+		throw new GeneratorError('atoms.mjs', `categories.mjs names ${name}, which names.mjs lacks`);
+	return ids.get(a);
+};
+const orInto = (names, bits) => {
+	for (const n of names) {
+		const at = 4 * idOf(n);
+		cat.writeUInt32LE((cat.readUInt32LE(at) | bits) >>> 0, at);
+	}
+};
+Object.values(BITS).forEach((names, i) => orInto(names, 1 << i));
+const groups = (table, shift) => {
+	const keys = Object.keys(table);
+	const limit = shift === 16 ? 64 : 256;
+	if (keys.length >= limit)
+		throw new GeneratorError('atoms.mjs', `${keys.length} groups overflow ${limit}`);
+	keys.forEach((k, i) => orInto(table[k], (i + 1) * 2 ** shift));
+	return keys;
+};
+const startGroups = groups(BODY_START, 16);
+const endGroups = groups(BODY_END, 24);
+
+// Layout at ATOM_BASE: categories (u32 per id), displacement (u8 per bucket), slot -> id (u16), id -> text end (u16, so an i32 read at id
 // gives start | end << 16), id -> flags (u8), then the names.
 const text = Buffer.from(ordered.map((a) => a.name).join(''), 'latin1');
 const offs = Buffer.alloc(2 * (ordered.length + 2));
@@ -87,12 +115,13 @@ ordered.forEach((a, i) => {
 });
 const flags = Buffer.from([0, ...ordered.map((a) => a.flags)]);
 const slotBytes = Buffer.from(slots.buffer);
-const AT_DISP = ATOM_BASE;
+const AT_CAT = ATOM_BASE;
+const AT_DISP = AT_CAT + cat.length;
 const AT_SLOT = AT_DISP + disp.length;
 const AT_OFF = AT_SLOT + slotBytes.length;
 const AT_FLAGS = AT_OFF + offs.length;
 const AT_TEXT = AT_FLAGS + flags.length;
-const data = Buffer.concat([disp, slotBytes, offs, flags, text]);
+const data = Buffer.concat([cat, disp, slotBytes, offs, flags, text]);
 
 const constName = (n) =>
 	'A_' +
@@ -112,10 +141,17 @@ export let AF_MATHML_ATTR_ADJ: i32 = ${F.MATHML_ATTR_ADJ};
 // Bits NS_SHIFT and up of an atom's flags: the namespace of a foreign attribute (1 XLink, 2 XML, 3 XMLNS).
 export let AF_NS_SHIFT: i32 = ${F.NS_SHIFT};
 `;
+out += `// Tree construction categories (scripts/gen/categories.mjs): atomCat(id) & K_<NAME>, and the "in body" rule groups
+// (atomCat(id) >> 16) & 63 == BS_<NAME>, atomCat(id) >>> 24 == BE_<NAME>.
+`;
+Object.keys(BITS).forEach((k, i) => (out += `export let K_${k}: i32 = ${1 << i};\n`));
+startGroups.forEach((k, i) => (out += `export let BS_${k}: i32 = ${i + 1};\n`));
+endGroups.forEach((k, i) => (out += `export let BE_${k}: i32 = ${i + 1};\n`));
 for (const a of ordered) {
 	out += `export let ${constName(a.name)}${a.hashed ? '' : '_ADJ'}: i32 = ${ids.get(a)};\n`;
 }
 out += `
+let AT_CAT: i32 = ${AT_CAT};
 let AT_DISP: i32 = ${AT_DISP};
 let AT_SLOT: i32 = ${AT_SLOT};
 let AT_OFF: i32 = ${AT_OFF};
@@ -147,6 +183,10 @@ export function atomAt(p: i32, n: i32): i32 {
     i = i + 8;
   }
   return id;
+}
+
+export function atomCat(id: i32): i32 {
+  return getI32(AT_CAT + id * 4);
 }
 
 export function atomFlags(id: i32): i32 {
