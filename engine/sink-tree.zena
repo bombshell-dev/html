@@ -1,0 +1,41 @@
+// The shipping engine's sink: tokens go straight into tree construction (engine/tree.zena), which writes the op log.
+import {
+  treeBegin, treeText, treeStartTag, treeEndTag, treeComment, treeDoctype, treeProcessingInstruction, treeEOF,
+  treeCdataAllowed,
+} from './tree.zena';
+
+export function onBegin(): void {
+  treeBegin();
+}
+
+export function onText(off: i32, len: i32): void {
+  treeText(off, len);
+}
+
+export function onStartTag(): i32 {
+  return treeStartTag();
+}
+
+export function onEndTag(): i32 {
+  return treeEndTag();
+}
+
+export function onComment(): void {
+  treeComment();
+}
+
+export function onDoctype(): void {
+  treeDoctype();
+}
+
+export function onProcessingInstruction(): void {
+  treeProcessingInstruction();
+}
+
+export function onEOF(): void {
+  treeEOF();
+}
+
+export function cdataAllowed(): i32 {
+  return treeCdataAllowed();
+}

@@ -1,0 +1,2591 @@
+// WHATWG tree construction (https://html.spec.whatwg.org/multipage/parsing.html#tree-construction), driven token by
+// token from the tokenizer's hooks (engine/sink-tree.zena). It writes an append-only op log (docs/op-log.md) to R_OUT
+// instead of building a tree, and keeps a mirror of the tree in R_NODE (parent and sibling links, element identity)
+// for the questions the algorithm asks of it: a node's parent, whether the node before an insertion point is text.
+//
+// Element identity is a qualified atom, atom | namespace << 16, so "is an HTML p element" is one compare, and a node's
+// category word (scripts/gen/categories.mjs, resolved for its namespace when it is created) answers set membership
+// with one mask. Node ids are creation order; id 0 is the document, or the fragment in the fragment case, where it
+// also stands in for the root html element on the stack of open elements (insertions into the root go to the
+// fragment).
+import { getU8, setU8, getI32, setI32 } from './mem.zena';
+import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
+import {
+  T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
+  T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
+} from './layout.zena';
+import {
+  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_ATTR, R_NODE, R_OPEN, R_AFE, R_TMPL, R_PEND, R_OUT,
+  S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
+} from './token.zena';
+import {
+  atomAt, atomCat, atomFlags, AF_SVG_TAG_ADJ, AF_SVG_ATTR_ADJ, AF_MATHML_ATTR_ADJ, AF_NS_SHIFT,
+  K_SPECIAL, K_FORMATTING, K_SCOPE, K_LIST_SCOPE, K_BUTTON_SCOPE, K_TABLE_SCOPE, K_IMPLIED_END, K_THOROUGH,
+  K_FOSTER, K_HEADING, K_TABLE_TAG, K_BREAKOUT, K_MATHML_SPECIAL, K_MATHML_TEXT_IP, K_SVG_SPECIAL,
+  BS_HTML, BS_HEAD, BS_BODY, BS_FRAMESET, BS_BLOCK, BS_HEADING, BS_PRE, BS_FORM, BS_LI, BS_DDDT, BS_PLAINTEXT,
+  BS_BUTTON, BS_A, BS_FORMATTING, BS_NOBR, BS_APPLET, BS_TABLE, BS_VOID, BS_INPUT, BS_PARAM, BS_HR, BS_IMAGE,
+  BS_TEXTAREA, BS_XMP, BS_IFRAME, BS_NOEMBED, BS_NOSCRIPT, BS_SELECT, BS_OPTION, BS_OPTGROUP, BS_RB, BS_RP,
+  BS_MATH, BS_SVG, BS_IGNORE,
+  BE_TEMPLATE, BE_BODY, BE_HTML, BE_BLOCK, BE_FORM, BE_P, BE_LI, BE_DDDT, BE_HEADING, BE_FORMATTING, BE_APPLET,
+  BE_BR,
+  A_A, A_ADDRESS, A_ANNOTATION_XML, A_BASE, A_BASEFONT, A_BGSOUND, A_BODY, A_BR, A_BUTTON, A_CAPTION, A_COL,
+  A_COLGROUP, A_COLOR, A_DD, A_DIV, A_DT, A_ENCODING, A_FACE, A_FONT, A_FORM, A_FRAME, A_FRAMESET, A_HEAD, A_HTML,
+  A_IFRAME, A_IMG, A_INPUT, A_LI, A_LINK, A_MALIGNMARK, A_META, A_MGLYPH, A_NOBR, A_NOEMBED, A_NOFRAMES,
+  A_NOSCRIPT, A_OPTGROUP, A_OPTION, A_P, A_PLAINTEXT, A_RTC, A_RUBY, A_SCRIPT, A_SELECT, A_SIZE, A_STYLE, A_SVG,
+  A_TABLE, A_TBODY, A_TD, A_TEMPLATE, A_TEXTAREA, A_TFOOT, A_TH, A_THEAD, A_TITLE, A_TR, A_TYPE, A_XMP,
+} from './atoms.zena';
+import {
+  L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN,
+  L_TEXT_HTML, L_XHTML,
+} from './treedata.zena';
+
+@external("rt", "rt_move")
+declare function memMove(dst: i32, src: i32, len: i32): void;
+
+// Namespaces, as stored in a qualified atom's high half.
+export let NS_HTML: i32 = 0;
+export let NS_SVG: i32 = 1;
+export let NS_MATHML: i32 = 2;
+
+// parse() flags (src/index.ts mirrors these).
+export let F_SCRIPTING: i32 = 1;
+// Bits 1-2: the context element's namespace.
+export let F_NS_SHIFT: i32 = 1;
+// The context element is an HTML integration point (a MathML annotation-xml whose encoding says HTML).
+export let F_CONTEXT_HTML_IP: i32 = 8;
+// The context element has a form element ancestor (or is one).
+export let F_CONTEXT_FORM: i32 = 16;
+// Bits 5-6: the context document's mode (quirks values below).
+export let F_QUIRKS_SHIFT: i32 = 5;
+
+let QUIRKS_NONE: i32 = 0;
+let QUIRKS_LIMITED: i32 = 1;
+let QUIRKS_FULL: i32 = 2;
+
+// Op codes (docs/op-log.md). A creating op takes the next node id.
+let OP_ELEMENT: i32 = 1;
+let OP_TEXT: i32 = 2;
+let OP_COMMENT: i32 = 3;
+let OP_DOCTYPE: i32 = 4;
+let OP_PI: i32 = 5;
+let OP_CONTENT: i32 = 6;
+let OP_INSERT: i32 = 7;
+let OP_REMOVE: i32 = 8;
+let OP_MOVE_CHILDREN: i32 = 9;
+let OP_APPEND_TEXT: i32 = 10;
+let OP_ADD_ATTRS: i32 = 11;
+let OP_QUIRKS: i32 = 12;
+
+// Node kinds in the mirror.
+let NK_DOCUMENT: i32 = 0;
+let NK_FRAGMENT: i32 = 1;
+let NK_ELEMENT: i32 = 2;
+let NK_TEXT: i32 = 3;
+let NK_OTHER: i32 = 4;
+
+// A mirror record: links (-1 for none), kind, qualified atom, category word, the name's (offset, length) for an
+// element whose name is not an atom, its attribute records' byte offset in R_OUT and count, and AUX: a template's
+// contents node, or for html and body the R_OUT offset of the last OP_ADD_ATTRS that targeted them.
+let NODE_SIZE: i32 = 52;
+let N_PARENT: i32 = 0;
+let N_FIRST: i32 = 4;
+let N_LAST: i32 = 8;
+let N_PREV: i32 = 12;
+let N_NEXT: i32 = 16;
+let N_KIND: i32 = 20;
+let N_Q: i32 = 24;
+let N_CAT: i32 = 28;
+let N_NAME: i32 = 32;
+let N_NLEN: i32 = 36;
+let N_ATTR: i32 = 40;
+let N_NATTR: i32 = 44;
+let N_AUX: i32 = 48;
+
+let ATTR_WORDS: i32 = 5;
+
+// Element-level category bits beyond the atom table's: HTML integration point, and the bits a mirror record keeps
+// for an HTML element.
+let C_HTML_IP: i32 = 0x8000;
+let C_TEXT_IP: i32 = 0x2000;
+let HTML_CAT_MASK: i32 = 0xfff;
+
+// Insertion modes.
+let M_INITIAL: i32 = 0;
+let M_BEFORE_HTML: i32 = 1;
+let M_BEFORE_HEAD: i32 = 2;
+let M_IN_HEAD: i32 = 3;
+let M_IN_HEAD_NOSCRIPT: i32 = 4;
+let M_AFTER_HEAD: i32 = 5;
+let M_IN_BODY: i32 = 6;
+let M_TEXT: i32 = 7;
+let M_IN_TABLE: i32 = 8;
+let M_IN_TABLE_TEXT: i32 = 9;
+let M_IN_CAPTION: i32 = 10;
+let M_IN_COLUMN_GROUP: i32 = 11;
+let M_IN_TABLE_BODY: i32 = 12;
+let M_IN_ROW: i32 = 13;
+let M_IN_CELL: i32 = 14;
+let M_IN_TEMPLATE: i32 = 15;
+let M_AFTER_BODY: i32 = 16;
+let M_IN_FRAMESET: i32 = 17;
+let M_AFTER_FRAMESET: i32 = 18;
+let M_AFTER_AFTER_BODY: i32 = 19;
+let M_AFTER_AFTER_FRAMESET: i32 = 20;
+
+// Where createElement takes attributes from (a node id >= 0 means a clone of that element's).
+let SRC_TOKEN: i32 = -2;
+let SRC_NONE: i32 = -1;
+
+// An entry in the list of active formatting elements that is not an element.
+let MARKER: i32 = -1;
+let BOOKMARK: i32 = -2;
+
+// The parse's configuration (treeConfig) and state.
+var cfgContext: i32 = 0;
+var cfgFlags: i32 = 0;
+var fragment: boolean = false;
+var scripting: boolean = false;
+var ctxQ: i32 = -1;
+var ctxCat: i32 = 0;
+var quirks: i32 = 0;
+var mode: i32 = 0;
+var origMode: i32 = 0;
+var headPtr: i32 = -1;
+var formPtr: i32 = -1;
+var framesetOk: boolean = true;
+var foster: boolean = false;
+var skipLF: boolean = false;
+var tokState: i32 = 0;
+var templates: i32 = 0;
+var nodeCount: i32 = 0;
+var pendNonWs: boolean = false;
+// The op that created the node last, while it is the log's last op: its id and the offset of its parent word, so an
+// append right after creation folds into it.
+var lastNew: i32 = -1;
+var lastNewParentAt: i32 = -1;
+// The text node last created or appended to, and the offsets of its record's length word and data end, so a run
+// contiguous with the last append extends that record while it is still the log's last op.
+var lastText: i32 = -1;
+var lastTextLenAt: i32 = -1;
+var lastTextEnd: i32 = 0;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mirror
+
+function node(id: i32): i32 {
+  return regBase(R_NODE) + id * NODE_SIZE;
+}
+
+function parentOf(id: i32): i32 {
+  return getI32(node(id) + N_PARENT);
+}
+
+function kindOf(id: i32): i32 {
+  return getI32(node(id) + N_KIND);
+}
+
+function qOf(id: i32): i32 {
+  return getI32(node(id) + N_Q);
+}
+
+function catOf(id: i32): i32 {
+  return getI32(node(id) + N_CAT);
+}
+
+function newNode(kind: i32, q: i32, cat: i32): i32 {
+  let id = nodeCount;
+  nodeCount = nodeCount + 1;
+  let n = regPush(R_NODE, NODE_SIZE);
+  setI32(n + N_PARENT, -1);
+  setI32(n + N_FIRST, -1);
+  setI32(n + N_LAST, -1);
+  setI32(n + N_PREV, -1);
+  setI32(n + N_NEXT, -1);
+  setI32(n + N_KIND, kind);
+  setI32(n + N_Q, q);
+  setI32(n + N_CAT, cat);
+  setI32(n + N_NAME, 0);
+  setI32(n + N_NLEN, 0);
+  setI32(n + N_ATTR, 0);
+  setI32(n + N_NATTR, 0);
+  setI32(n + N_AUX, -1);
+  return id;
+}
+
+// Links child (detached) into parent before ref (-1: as the last child).
+function link(child: i32, parent: i32, ref: i32): void {
+  let c = node(child);
+  let p = node(parent);
+  setI32(c + N_PARENT, parent);
+  setI32(c + N_NEXT, ref);
+  if (ref < 0) {
+    let last = getI32(p + N_LAST);
+    setI32(c + N_PREV, last);
+    if (last < 0) setI32(p + N_FIRST, child);
+    else setI32(node(last) + N_NEXT, child);
+    setI32(p + N_LAST, child);
+  } else {
+    let r = node(ref);
+    let prev = getI32(r + N_PREV);
+    setI32(c + N_PREV, prev);
+    setI32(r + N_PREV, child);
+    if (prev < 0) setI32(p + N_FIRST, child);
+    else setI32(node(prev) + N_NEXT, child);
+  }
+}
+
+function unlink(child: i32): void {
+  let c = node(child);
+  let parent = getI32(c + N_PARENT);
+  let prev = getI32(c + N_PREV);
+  let next = getI32(c + N_NEXT);
+  if (prev < 0) setI32(node(parent) + N_FIRST, next);
+  else setI32(node(prev) + N_NEXT, next);
+  if (next < 0) setI32(node(parent) + N_LAST, prev);
+  else setI32(node(next) + N_PREV, prev);
+  setI32(c + N_PARENT, -1);
+  setI32(c + N_PREV, -1);
+  setI32(c + N_NEXT, -1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The op log
+
+function op(words: i32): i32 {
+  lastNew = -1;
+  lastText = -1;
+  return regPush(R_OUT, words * 4);
+}
+
+function logOff(p: i32): i32 {
+  return p - regBase(R_OUT);
+}
+
+// Records a creating op of words words (first word kind, second the parent, -1 until inserted) for node id.
+function createOp(kind: i32, words: i32, id: i32): i32 {
+  let p = op(words);
+  setI32(p, kind);
+  setI32(p + 4, -1);
+  lastNew = id;
+  lastNewParentAt = logOff(p + 4);
+  return p;
+}
+
+// Inserts the detached node child into parent before ref (-1: append), folding an append of the node just created
+// into its creating op.
+function insertAt(child: i32, parent: i32, ref: i32): void {
+  if (ref < 0 && lastNew == child) {
+    setI32(regBase(R_OUT) + lastNewParentAt, parent);
+    lastNew = -1;
+  } else {
+    let p = op(4);
+    setI32(p, OP_INSERT);
+    setI32(p + 4, parent);
+    setI32(p + 8, child);
+    setI32(p + 12, ref);
+  }
+  link(child, parent, ref);
+}
+
+function removeNode(child: i32): void {
+  let p = op(2);
+  setI32(p, OP_REMOVE);
+  setI32(p + 4, child);
+  unlink(child);
+}
+
+function moveChildren(from: i32, to: i32): void {
+  let p = op(3);
+  setI32(p, OP_MOVE_CHILDREN);
+  setI32(p + 4, from);
+  setI32(p + 8, to);
+  var c = getI32(node(from) + N_FIRST);
+  while (c >= 0) {
+    let next = getI32(node(c) + N_NEXT);
+    unlink(c);
+    link(c, to, -1);
+    c = next;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The stack of open elements, the list of active formatting elements, the stack of template insertion modes
+
+function depth(): i32 {
+  return regLen(R_OPEN) >> 2;
+}
+
+function openAt(i: i32): i32 {
+  return getI32(regBase(R_OPEN) + i * 4);
+}
+
+function current(): i32 {
+  return getI32(regBase(R_OPEN) + regLen(R_OPEN) - 4);
+}
+
+function currentQ(): i32 {
+  return qOf(current());
+}
+
+function push(id: i32): void {
+  setI32(regPush(R_OPEN, 4), id);
+  if (qOf(id) == A_TEMPLATE) templates = templates + 1;
+}
+
+function pop(): void {
+  if (currentQ() == A_TEMPLATE) templates = templates - 1;
+  regSetLen(R_OPEN, regLen(R_OPEN) - 4);
+}
+
+// Pops until the stack has n entries.
+function popTo(n: i32): void {
+  while (depth() > n) pop();
+}
+
+function removeOpenAt(i: i32): void {
+  if (qOf(openAt(i)) == A_TEMPLATE) templates = templates - 1;
+  let b = regBase(R_OPEN);
+  let len = regLen(R_OPEN);
+  memMove(b + i * 4, b + i * 4 + 4, len - i * 4 - 4);
+  regSetLen(R_OPEN, len - 4);
+}
+
+function insertOpenAt(i: i32, id: i32): void {
+  regPush(R_OPEN, 4);
+  let b = regBase(R_OPEN);
+  let len = regLen(R_OPEN);
+  memMove(b + i * 4 + 4, b + i * 4, len - i * 4 - 4);
+  setI32(b + i * 4, id);
+  if (qOf(id) == A_TEMPLATE) templates = templates + 1;
+}
+
+function openIndex(id: i32): i32 {
+  var i = depth() - 1;
+  while (i >= 0 && openAt(i) != id) i = i - 1;
+  return i;
+}
+
+// The index of the last HTML element with qualified atom q on the stack, or -1.
+function openIndexQ(q: i32): i32 {
+  var i = depth() - 1;
+  while (i >= 0 && qOf(openAt(i)) != q) i = i - 1;
+  return i;
+}
+
+function popUntilQ(q: i32): void {
+  let i = openIndexQ(q);
+  if (i >= 0) popTo(i);
+}
+
+function removeOpen(id: i32): void {
+  let i = openIndex(id);
+  if (i >= 0) removeOpenAt(i);
+}
+
+function afeLen(): i32 {
+  return regLen(R_AFE) >> 2;
+}
+
+function afeAt(i: i32): i32 {
+  return getI32(regBase(R_AFE) + i * 4);
+}
+
+function afeSet(i: i32, v: i32): void {
+  setI32(regBase(R_AFE) + i * 4, v);
+}
+
+function afePush(v: i32): void {
+  setI32(regPush(R_AFE, 4), v);
+}
+
+function afeRemoveAt(i: i32): void {
+  let b = regBase(R_AFE);
+  let len = regLen(R_AFE);
+  memMove(b + i * 4, b + i * 4 + 4, len - i * 4 - 4);
+  regSetLen(R_AFE, len - 4);
+}
+
+function afeInsertAt(i: i32, v: i32): void {
+  regPush(R_AFE, 4);
+  let b = regBase(R_AFE);
+  let len = regLen(R_AFE);
+  memMove(b + i * 4 + 4, b + i * 4, len - i * 4 - 4);
+  setI32(b + i * 4, v);
+}
+
+function afeIndex(id: i32): i32 {
+  var i = afeLen() - 1;
+  while (i >= 0 && afeAt(i) != id) i = i - 1;
+  return i;
+}
+
+// The index after the last marker (0 without one).
+function afeScopeStart(): i32 {
+  var i = afeLen() - 1;
+  while (i >= 0 && afeAt(i) != MARKER) i = i - 1;
+  return i + 1;
+}
+
+// The last element after the last marker with qualified atom q, or -1.
+function afeFindQ(q: i32): i32 {
+  var i = afeLen() - 1;
+  while (i >= 0) {
+    let e = afeAt(i);
+    if (e == MARKER) return -1;
+    if (e >= 0 && qOf(e) == q) return i;
+    i = i - 1;
+  }
+  return -1;
+}
+
+function clearToMarker(): void {
+  while (afeLen() > 0) {
+    let e = afeAt(afeLen() - 1);
+    regSetLen(R_AFE, regLen(R_AFE) - 4);
+    if (e == MARKER) return;
+  }
+}
+
+function tmplPush(m: i32): void {
+  setI32(regPush(R_TMPL, 4), m);
+}
+
+function tmplPop(): void {
+  regSetLen(R_TMPL, regLen(R_TMPL) - 4);
+}
+
+function tmplCurrent(): i32 {
+  return getI32(regBase(R_TMPL) + regLen(R_TMPL) - 4);
+}
+
+function inTemplateContents(): boolean {
+  return templates > 0 || ctxQ == A_TEMPLATE;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Scope
+
+// Whether an element with qualified atom q is in the scope whose boundary elements have a category bit in mask.
+function inScope(q: i32, mask: i32): boolean {
+  var i = depth() - 1;
+  while (i >= 0) {
+    let n = openAt(i);
+    if (qOf(n) == q) return true;
+    if ((catOf(n) & mask) != 0) return false;
+    i = i - 1;
+  }
+  return false;
+}
+
+function inScopeNode(id: i32, mask: i32): boolean {
+  var i = depth() - 1;
+  while (i >= 0) {
+    let n = openAt(i);
+    if (n == id) return true;
+    if ((catOf(n) & mask) != 0) return false;
+    i = i - 1;
+  }
+  return false;
+}
+
+// Whether an HTML element with a category bit in bits is in scope.
+function inScopeCat(bits: i32, mask: i32): boolean {
+  var i = depth() - 1;
+  while (i >= 0) {
+    let c = catOf(openAt(i));
+    if ((c & bits) != 0) return true;
+    if ((c & mask) != 0) return false;
+    i = i - 1;
+  }
+  return false;
+}
+
+// Generates implied end tags (thoroughly with K_THOROUGH in bits), except for elements with qualified atom except.
+function impliedEnd(bits: i32, except: i32): void {
+  while (true) {
+    let n = current();
+    if ((catOf(n) & bits) == 0 || qOf(n) == except) return;
+    pop();
+  }
+}
+
+function closeP(): void {
+  impliedEnd(K_IMPLIED_END, A_P);
+  popUntilQ(A_P);
+}
+
+function closePInButtonScope(): void {
+  if (inScope(A_P, K_SCOPE | K_BUTTON_SCOPE)) closeP();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Strings
+
+function lowerByte(c: i32): i32 {
+  if (c >= 65 && c <= 90) return c | 32;
+  return c;
+}
+
+// Whether the n bytes at p equal (or with prefix, start with) the length-prefixed lowercased string at s, ignoring
+// ASCII case.
+function matchCI(p: i32, n: i32, s: i32, prefix: boolean): boolean {
+  let m = getU8(s);
+  if (n < m || (!prefix && n != m)) return false;
+  var i = 0;
+  while (i < m) {
+    if (lowerByte(getU8(p + i)) != getU8(s + 1 + i)) return false;
+    i = i + 1;
+  }
+  return true;
+}
+
+function matchAny(p: i32, n: i32, list: i32, prefix: boolean): boolean {
+  var s = list;
+  while (getU8(s) != 0) {
+    if (matchCI(p, n, s, prefix)) return true;
+    s = s + 1 + getU8(s);
+  }
+  return false;
+}
+
+function sameBytes(a: i32, b: i32, n: i32): boolean {
+  var i = 0;
+  while (i < n) {
+    if (getU8(a + i) != getU8(b + i)) return false;
+    i = i + 1;
+  }
+  return true;
+}
+
+// The current tag's attribute record with atom a, or 0.
+function tokenAttr(a: i32): i32 {
+  var r = regBase(R_ATTR);
+  var i = getI32(T_ATTR_COUNT);
+  while (i > 0) {
+    if (getI32(r) == a) return r;
+    r = r + 20;
+    i = i - 1;
+  }
+  return 0;
+}
+
+function tokenAttrIs(a: i32, value: i32): boolean {
+  let r = tokenAttr(a);
+  return r != 0 && matchCI(inBase + getI32(r + 12), getI32(r + 16), value, false);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Creating and inserting nodes
+
+function elementCat(ns: i32, atom: i32, htmlIp: boolean): i32 {
+  let c = atomCat(atom);
+  if (ns == NS_HTML) return c & HTML_CAT_MASK;
+  var r = 0;
+  if (ns == NS_MATHML) {
+    if ((c & K_MATHML_SPECIAL) != 0) r = K_SPECIAL | K_SCOPE;
+    if ((c & K_MATHML_TEXT_IP) != 0) r = r | C_TEXT_IP;
+    if (atom == A_ANNOTATION_XML && htmlIp) r = r | C_HTML_IP;
+  } else if ((c & K_SVG_SPECIAL) != 0) {
+    r = K_SPECIAL | K_SCOPE | C_HTML_IP;
+  }
+  return r;
+}
+
+// Writes the current tag's attributes as op-log attribute records at p, adjusted for an element in namespace ns.
+function tokenAttrs(p: i32, n: i32, ns: i32): void {
+  memMove(p, regBase(R_ATTR), n * 20);
+  if (ns == NS_HTML) return;
+  var r = p;
+  var i = 0;
+  while (i < n) {
+    let a = getI32(r);
+    let f = atomFlags(a);
+    if ((ns == NS_SVG && (f & AF_SVG_ATTR_ADJ) != 0) || (ns == NS_MATHML && (f & AF_MATHML_ATTR_ADJ) != 0)) {
+      setI32(r, a + 1);
+    } else if ((f >> AF_NS_SHIFT) != 0) {
+      setI32(r, a | ((f >> AF_NS_SHIFT) << 16));
+    }
+    r = r + 20;
+    i = i + 1;
+  }
+}
+
+// Creates an element (detached) in namespace ns with atom (0 with the name at nameOff/nameLen) and the attributes of
+// src: SRC_TOKEN, SRC_NONE, or a node id to clone. Returns its id.
+function createElement(ns: i32, atom: i32, nameOff: i32, nameLen: i32, src: i32): i32 {
+  var n = 0;
+  if (src == SRC_TOKEN) n = getI32(T_ATTR_COUNT);
+  else if (src >= 0) n = getI32(node(src) + N_NATTR);
+  var htmlIp = false;
+  if (ns == NS_MATHML && atom == A_ANNOTATION_XML) {
+    htmlIp = tokenAttrIs(A_ENCODING, L_TEXT_HTML) || tokenAttrIs(A_ENCODING, L_XHTML);
+  }
+  let id = newNode(NK_ELEMENT, atom | (ns << 16), elementCat(ns, atom, htmlIp));
+  let p = createOp(OP_ELEMENT | (ns << 8), 6 + n * ATTR_WORDS, id);
+  setI32(p + 8, atom);
+  setI32(p + 12, nameOff);
+  setI32(p + 16, nameLen);
+  setI32(p + 20, n);
+  if (src == SRC_TOKEN) tokenAttrs(p + 24, n, ns);
+  else if (src >= 0) memMove(p + 24, regBase(R_OUT) + getI32(node(src) + N_ATTR), n * 20);
+  let e = node(id);
+  setI32(e + N_NAME, nameOff);
+  setI32(e + N_NLEN, nameLen);
+  setI32(e + N_ATTR, logOff(p + 24));
+  setI32(e + N_NATTR, n);
+  if (atom == A_TEMPLATE && ns == NS_HTML) {
+    let content = newNode(NK_FRAGMENT, -1, 0);
+    let c = op(2);
+    setI32(c, OP_CONTENT);
+    setI32(c + 4, id);
+    setI32(node(id) + N_AUX, content);
+    lastNew = id;
+  }
+  return id;
+}
+
+function createForToken(ns: i32, atom: i32): i32 {
+  return createElement(ns, atom, getI32(T_NAME_OFF), getI32(T_NAME_LEN), SRC_TOKEN);
+}
+
+function cloneElement(src: i32): i32 {
+  let s = node(src);
+  return createElement(NS_HTML, getI32(s + N_Q) & 0xffff, getI32(s + N_NAME), getI32(s + N_NLEN), src);
+}
+
+// The appropriate place for inserting a node (override -1: the current node), in locParent and locRef.
+var locParent: i32 = 0;
+var locRef: i32 = -1;
+
+function place(override: i32): void {
+  var target = override;
+  if (target < 0) target = current();
+  locRef = -1;
+  if (foster && (catOf(target) & K_FOSTER) != 0) {
+    var i = depth() - 1;
+    while (i >= 0) {
+      let q = qOf(openAt(i));
+      if (q == A_TEMPLATE || q == A_TABLE) break;
+      i = i - 1;
+    }
+    if (i < 0) {
+      target = openAt(0);
+    } else {
+      let last = openAt(i);
+      if (qOf(last) == A_TEMPLATE) {
+        target = last;
+      } else if (parentOf(last) >= 0) {
+        target = parentOf(last);
+        locRef = last;
+      } else {
+        target = openAt(i - 1);
+      }
+    }
+  }
+  if (qOf(target) == A_TEMPLATE) {
+    target = getI32(node(target) + N_AUX);
+    locRef = -1;
+  }
+  locParent = target;
+}
+
+function documentHasElement(): boolean {
+  var c = getI32(node(0) + N_FIRST);
+  while (c >= 0) {
+    if (kindOf(c) == NK_ELEMENT) return true;
+    c = getI32(node(c) + N_NEXT);
+  }
+  return false;
+}
+
+// Inserts the new element el at the place last computed, unless that place is a document that has an element.
+function insertElementAtPlace(el: i32): void {
+  if (kindOf(locParent) == NK_DOCUMENT && documentHasElement()) return;
+  insertAt(el, locParent, locRef);
+}
+
+// Inserts a foreign element for the current tag (insert an HTML element for it with ns NS_HTML) and pushes it.
+function insertForeign(ns: i32, atom: i32): i32 {
+  place(-1);
+  let el = createForToken(ns, atom);
+  insertElementAtPlace(el);
+  push(el);
+  return el;
+}
+
+function insertHtml(): i32 {
+  return insertForeign(NS_HTML, getI32(T_ATOM));
+}
+
+// Inserts an HTML element for a start tag with no attributes.
+function insertSynthetic(atom: i32): i32 {
+  place(-1);
+  let el = createElement(NS_HTML, atom, 0, 0, SRC_NONE);
+  insertElementAtPlace(el);
+  push(el);
+  return el;
+}
+
+function insertCharsAt(off: i32, len: i32): void {
+  if (len <= 0) return;
+  place(-1);
+  if (kindOf(locParent) == NK_DOCUMENT) return;
+  var prev = -1;
+  if (locRef < 0) prev = getI32(node(locParent) + N_LAST);
+  else prev = getI32(node(locRef) + N_PREV);
+  if (prev >= 0 && kindOf(prev) == NK_TEXT) {
+    if (lastText == prev && lastTextEnd == off && lastTextLenAt + 4 == regLen(R_OUT)) {
+      let l = regBase(R_OUT) + lastTextLenAt;
+      setI32(l, getI32(l) + len);
+    } else {
+      let p = op(4);
+      setI32(p, OP_APPEND_TEXT);
+      setI32(p + 4, prev);
+      setI32(p + 8, off);
+      setI32(p + 12, len);
+      lastText = prev;
+      lastTextLenAt = logOff(p + 12);
+    }
+    lastTextEnd = off + len;
+    return;
+  }
+  let t = newNode(NK_TEXT, -1, 0);
+  let p = createOp(OP_TEXT, 4, t);
+  setI32(p + 8, off);
+  setI32(p + 12, len);
+  let at = logOff(p + 12);
+  insertAt(t, locParent, locRef);
+  lastText = t;
+  lastTextLenAt = at;
+  lastTextEnd = off + len;
+}
+
+// Inserts the current comment or processing instruction token (kind OP_COMMENT or OP_PI) into parent (-1: the
+// appropriate place).
+function insertMarkup(kind: i32, parent: i32): void {
+  if (parent < 0) {
+    place(-1);
+  } else {
+    locParent = parent;
+    locRef = -1;
+  }
+  let id = newNode(NK_OTHER, -1, 0);
+  if (kind == OP_COMMENT) {
+    let p = createOp(OP_COMMENT, 4, id);
+    setI32(p + 8, getI32(T_DATA_OFF));
+    setI32(p + 12, getI32(T_DATA_LEN));
+  } else {
+    let p = createOp(OP_PI, 6, id);
+    setI32(p + 8, getI32(T_TARGET_OFF));
+    setI32(p + 12, getI32(T_TARGET_LEN));
+    setI32(p + 16, getI32(T_DATA_OFF));
+    setI32(p + 20, getI32(T_DATA_LEN));
+  }
+  insertAt(id, locParent, locRef);
+}
+
+function addAttrsFromToken(el: i32): void {
+  let n = getI32(T_ATTR_COUNT);
+  if (n == 0 || el == 0) return;
+  let e = node(el);
+  let prevAdd = getI32(e + N_AUX);
+  let p = op(4 + n * ATTR_WORDS);
+  setI32(p, OP_ADD_ATTRS);
+  setI32(p + 4, el);
+  setI32(p + 8, prevAdd);
+  var w = p + 16;
+  var kept = 0;
+  var r = regBase(R_ATTR);
+  var i = 0;
+  while (i < n) {
+    if (!hasAttr(el, r)) {
+      memMove(w, r, 20);
+      w = w + 20;
+      kept = kept + 1;
+    }
+    r = r + 20;
+    i = i + 1;
+  }
+  if (kept == 0) {
+    regSetLen(R_OUT, logOff(p));
+    return;
+  }
+  setI32(p + 12, kept);
+  regSetLen(R_OUT, logOff(w));
+  setI32(node(el) + N_AUX, logOff(p));
+}
+
+function attrNameEq(a: i32, b: i32): boolean {
+  let x = getI32(a);
+  if (x != getI32(b)) return false;
+  if (x != 0) return true;
+  return getI32(a + 8) == getI32(b + 8) && sameBytes(inBase + getI32(a + 4), inBase + getI32(b + 4), getI32(a + 8));
+}
+
+function attrValueEq(a: i32, b: i32): boolean {
+  return getI32(a + 16) == getI32(b + 16) &&
+    sameBytes(inBase + getI32(a + 12), inBase + getI32(b + 12), getI32(a + 16));
+}
+
+function listHas(list: i32, n: i32, r: i32): boolean {
+  var a = list;
+  var i = 0;
+  while (i < n) {
+    if (attrNameEq(a, r)) return true;
+    a = a + 20;
+    i = i + 1;
+  }
+  return false;
+}
+
+// Whether element el has an attribute named like the record at r, counting attributes added to it since.
+function hasAttr(el: i32, r: i32): boolean {
+  let e = node(el);
+  if (listHas(regBase(R_OUT) + getI32(e + N_ATTR), getI32(e + N_NATTR), r)) return true;
+  var add = getI32(e + N_AUX);
+  while (add >= 0) {
+    let p = regBase(R_OUT) + add;
+    if (listHas(p + 16, getI32(p + 12), r)) return true;
+    add = getI32(p + 8);
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The list of active formatting elements
+
+function sameAttrs(a: i32, b: i32): boolean {
+  let x = node(a);
+  let y = node(b);
+  let n = getI32(x + N_NATTR);
+  if (n != getI32(y + N_NATTR)) return false;
+  let pa = regBase(R_OUT) + getI32(x + N_ATTR);
+  let pb = regBase(R_OUT) + getI32(y + N_ATTR);
+  var i = 0;
+  while (i < n) {
+    let ra = pa + i * 20;
+    var j = 0;
+    var found = false;
+    while (j < n && !found) {
+      let rb = pb + j * 20;
+      if (attrNameEq(ra, rb) && attrValueEq(ra, rb)) found = true;
+      j = j + 1;
+    }
+    if (!found) return false;
+    i = i + 1;
+  }
+  return true;
+}
+
+function pushFormatting(el: i32): void {
+  let q = qOf(el);
+  let start = afeScopeStart();
+  var count = 0;
+  var earliest = -1;
+  var i = afeLen() - 1;
+  while (i >= start) {
+    let e = afeAt(i);
+    if (qOf(e) == q && sameAttrs(e, el)) {
+      count = count + 1;
+      earliest = i;
+    }
+    i = i - 1;
+  }
+  if (count >= 3) afeRemoveAt(earliest);
+  afePush(el);
+}
+
+function reconstruct(): void {
+  let n = afeLen();
+  if (n == 0) return;
+  let last = afeAt(n - 1);
+  if (last == MARKER || openIndex(last) >= 0) return;
+  var i = n - 1;
+  while (i > 0) {
+    let e = afeAt(i - 1);
+    if (e == MARKER || openIndex(e) >= 0) break;
+    i = i - 1;
+  }
+  while (i < n) {
+    let e = afeAt(i);
+    place(-1);
+    let el = cloneElement(e);
+    insertElementAtPlace(el);
+    push(el);
+    afeSet(i, el);
+    i = i + 1;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The adoption agency algorithm
+
+function isInclusiveAncestor(a: i32, b: i32): boolean {
+  var n = b;
+  while (n >= 0) {
+    if (n == a) return true;
+    n = parentOf(n);
+  }
+  return false;
+}
+
+function appendMove(child: i32, parent: i32): void {
+  if (parentOf(child) >= 0) removeNode(child);
+  insertAt(child, parent, -1);
+}
+
+// Runs the adoption agency algorithm for subject (an HTML formatting element's atom); false when it acted as
+// "any other end tag" instead, which the caller then does.
+function adoption(subject: i32): boolean {
+  let cur = current();
+  if (qOf(cur) == subject && afeIndex(cur) < 0) {
+    pop();
+    return true;
+  }
+  var outer = 0;
+  while (outer < 8) {
+    outer = outer + 1;
+    let fi = afeFindQ(subject);
+    if (fi < 0) return false;
+    let fe = afeAt(fi);
+    let si = openIndex(fe);
+    if (si < 0) {
+      afeRemoveAt(fi);
+      return true;
+    }
+    if (!inScopeNode(fe, K_SCOPE)) return true;
+    var fbi = si + 1;
+    while (fbi < depth() && (catOf(openAt(fbi)) & K_SPECIAL) == 0) fbi = fbi + 1;
+    if (fbi >= depth()) {
+      popTo(si);
+      afeRemoveAt(fi);
+      return true;
+    }
+    let fb = openAt(fbi);
+    let common = openAt(si - 1);
+    afeInsertAt(fi + 1, BOOKMARK);
+    var bookmarkMoved = false;
+    var lastNode = fb;
+    var idx = fbi;
+    var inner = 0;
+    while (true) {
+      inner = inner + 1;
+      idx = idx - 1;
+      var nd = openAt(idx);
+      if (nd == fe) break;
+      var ai = afeIndex(nd);
+      if (inner > 3 && ai >= 0) {
+        afeRemoveAt(ai);
+        ai = -1;
+      }
+      if (ai < 0) {
+        removeOpenAt(idx);
+        continue;
+      }
+      let ne = cloneElement(nd);
+      afeSet(ai, ne);
+      setI32(regBase(R_OPEN) + idx * 4, ne);
+      nd = ne;
+      if (!bookmarkMoved) {
+        afeRemoveAt(afeIndex(BOOKMARK));
+        afeInsertAt(afeIndex(ne) + 1, BOOKMARK);
+        bookmarkMoved = true;
+      }
+      appendMove(lastNode, nd);
+      lastNode = nd;
+    }
+    place(common);
+    let target = locParent;
+    let ref = locRef;
+    let refOk = ref < 0 || parentOf(ref) == target;
+    if (parentOf(lastNode) >= 0 && refOk) removeNode(lastNode);
+    if (parentOf(lastNode) < 0 && !isInclusiveAncestor(lastNode, target) && refOk &&
+      !(kindOf(target) == NK_DOCUMENT && documentHasElement())) {
+      insertAt(lastNode, target, ref);
+    }
+    let ne = cloneElement(fe);
+    afeRemoveAt(afeIndex(fe));
+    afeSet(afeIndex(BOOKMARK), ne);
+    removeOpen(fe);
+    insertOpenAt(openIndex(fb) + 1, ne);
+    moveChildren(fb, ne);
+    insertAt(ne, fb, -1);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reset the insertion mode appropriately
+
+function resetMode(): void {
+  var i = depth() - 1;
+  while (true) {
+    var q = qOf(openAt(i));
+    let last = i == 0;
+    if (last && fragment) q = ctxQ;
+    if ((q == A_TD || q == A_TH) && !last) {
+      mode = M_IN_CELL;
+      return;
+    }
+    if (q == A_TR) {
+      mode = M_IN_ROW;
+      return;
+    }
+    if (q == A_TBODY || q == A_THEAD || q == A_TFOOT) {
+      mode = M_IN_TABLE_BODY;
+      return;
+    }
+    if (q == A_CAPTION) {
+      mode = M_IN_CAPTION;
+      return;
+    }
+    if (q == A_COLGROUP) {
+      mode = M_IN_COLUMN_GROUP;
+      return;
+    }
+    if (q == A_TABLE) {
+      mode = M_IN_TABLE;
+      return;
+    }
+    if (q == A_TEMPLATE) {
+      mode = tmplCurrent();
+      return;
+    }
+    if (q == A_HEAD && !last) {
+      mode = M_IN_HEAD;
+      return;
+    }
+    if (q == A_BODY) {
+      mode = M_IN_BODY;
+      return;
+    }
+    if (q == A_FRAMESET) {
+      mode = M_IN_FRAMESET;
+      return;
+    }
+    if (q == A_HTML) {
+      if (headPtr < 0) mode = M_BEFORE_HEAD;
+      else mode = M_AFTER_HEAD;
+      return;
+    }
+    if (last) {
+      mode = M_IN_BODY;
+      return;
+    }
+    i = i - 1;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Character tokens
+
+function isWs(c: i32): boolean {
+  return (getU8(CLASS + c) & C_WS) != 0;
+}
+
+// The number of leading ASCII whitespace bytes in the len bytes at off.
+function wsPrefix(off: i32, len: i32): i32 {
+  let p = inBase + off;
+  return scan(p, p + len, SCAN_NONWS) - p;
+}
+
+function nonWsPrefix(off: i32, len: i32): i32 {
+  var i = 0;
+  let p = inBase + off;
+  while (i < len && !isWs(getU8(p + i))) i = i + 1;
+  return i;
+}
+
+// "In body" character rules: NULs are dropped.
+function bodyChars(off: i32, len: i32): void {
+  let b = inBase + off;
+  let e = b + len;
+  var s = b;
+  while (s < e) {
+    let q = scan(s, e, SCAN_NUL);
+    if (q > s) {
+      reconstruct();
+      insertCharsAt(s - inBase, q - s);
+      if (framesetOk && scan(s, q, SCAN_NONWS) < q) framesetOk = false;
+    }
+    s = q + 1;
+  }
+}
+
+// Foreign content's character rules: NULs become U+FFFD.
+function foreignChars(off: i32, len: i32): void {
+  let b = inBase + off;
+  let e = b + len;
+  var s = b;
+  while (s < e) {
+    let q = scan(s, e, SCAN_NUL);
+    if (q > s) {
+      insertCharsAt(s - inBase, q - s);
+      if (framesetOk && scan(s, q, SCAN_NONWS) < q) framesetOk = false;
+    }
+    if (q < e) insertCharsAt(fffdOff(), 3);
+    s = q + 1;
+  }
+}
+
+function tableTextChars(off: i32, len: i32): void {
+  let b = inBase + off;
+  let e = b + len;
+  var s = b;
+  while (s < e) {
+    let q = scan(s, e, SCAN_NUL);
+    if (q > s) {
+      let p = regPush(R_PEND, 8);
+      setI32(p, s - inBase);
+      setI32(p + 4, q - s);
+      if (scan(s, q, SCAN_NONWS) < q) pendNonWs = true;
+    }
+    s = q + 1;
+  }
+}
+
+function flushTableText(): void {
+  let n = regLen(R_PEND) >> 3;
+  var i = 0;
+  while (i < n) {
+    let p = regBase(R_PEND) + i * 8;
+    let off = getI32(p);
+    let len = getI32(p + 4);
+    if (pendNonWs) {
+      foster = true;
+      bodyChars(off, len);
+      foster = false;
+    } else {
+      insertCharsAt(off, len);
+    }
+    i = i + 1;
+  }
+  regSetLen(R_PEND, 0);
+  mode = origMode;
+}
+
+// Processes a prefix of the len bytes at off in the current mode; returns how many bytes it consumed (0 after
+// switching modes to reprocess the rest).
+function charsStep(off: i32, len: i32): i32 {
+  let m = mode;
+  if (m == M_IN_BODY || m == M_IN_CELL || m == M_IN_CAPTION || m == M_IN_TEMPLATE) {
+    bodyChars(off, len);
+    return len;
+  }
+  if (m == M_TEXT) {
+    insertCharsAt(off, len);
+    return len;
+  }
+  if (m == M_IN_TABLE || m == M_IN_TABLE_BODY || m == M_IN_ROW) {
+    let q = currentQ();
+    if (q == A_TABLE || q == A_TBODY || q == A_TEMPLATE || q == A_TFOOT || q == A_THEAD || q == A_TR) {
+      regSetLen(R_PEND, 0);
+      pendNonWs = false;
+      origMode = m;
+      mode = M_IN_TABLE_TEXT;
+      return 0;
+    }
+    foster = true;
+    bodyChars(off, len);
+    foster = false;
+    return len;
+  }
+  if (m == M_IN_TABLE_TEXT) {
+    tableTextChars(off, len);
+    return len;
+  }
+  let ws = wsPrefix(off, len);
+  if (m == M_INITIAL || m == M_BEFORE_HTML || m == M_BEFORE_HEAD) {
+    if (ws > 0) return ws;
+    if (m == M_INITIAL) initialAnythingElse();
+    else if (m == M_BEFORE_HTML) beforeHtmlAnythingElse();
+    else beforeHeadAnythingElse();
+    return 0;
+  }
+  if (m == M_IN_HEAD || m == M_IN_HEAD_NOSCRIPT || m == M_AFTER_HEAD) {
+    if (ws > 0) {
+      insertCharsAt(off, ws);
+      return ws;
+    }
+    if (m == M_IN_HEAD) {
+      pop();
+      mode = M_AFTER_HEAD;
+    } else if (m == M_IN_HEAD_NOSCRIPT) {
+      pop();
+      mode = M_IN_HEAD;
+    } else {
+      afterHeadAnythingElse();
+    }
+    return 0;
+  }
+  if (m == M_IN_COLUMN_GROUP) {
+    if (ws > 0) {
+      insertCharsAt(off, ws);
+      return ws;
+    }
+    if (currentQ() != A_COLGROUP) return nonWsPrefix(off, len);
+    pop();
+    mode = M_IN_TABLE;
+    return 0;
+  }
+  if (m == M_AFTER_BODY || m == M_AFTER_AFTER_BODY) {
+    if (ws > 0) {
+      bodyChars(off, ws);
+      return ws;
+    }
+    mode = M_IN_BODY;
+    return 0;
+  }
+  if (m == M_AFTER_AFTER_FRAMESET) {
+    if (ws > 0) {
+      bodyChars(off, ws);
+      return ws;
+    }
+    return nonWsPrefix(off, len);
+  }
+  // In frameset and after frameset: whitespace is inserted, anything else ignored.
+  if (ws > 0) {
+    insertCharsAt(off, ws);
+    return ws;
+  }
+  return nonWsPrefix(off, len);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The tree construction dispatcher
+
+function acnQ(): i32 {
+  if (fragment && depth() == 1) return ctxQ;
+  return currentQ();
+}
+
+function acnCat(): i32 {
+  if (fragment && depth() == 1) return ctxCat;
+  return catOf(current());
+}
+
+// Whether a token goes to the HTML content rules rather than foreign content's (start: a start tag's atom, -1 for a
+// character token, -2 for anything else).
+function htmlRules(start: i32): boolean {
+  if (depth() == 0) return true;
+  let q = acnQ();
+  if ((q >> 16) == NS_HTML) return true;
+  if (start == -2) return false;
+  let c = acnCat();
+  if ((c & C_TEXT_IP) != 0 && (start == -1 || (start != A_MGLYPH && start != A_MALIGNMARK))) return true;
+  if (start == A_SVG && q == (A_ANNOTATION_XML | (NS_MATHML << 16))) return true;
+  return (c & C_HTML_IP) != 0;
+}
+
+let TK_COMMENT: i32 = 0;
+let TK_PI: i32 = 1;
+let TK_DOCTYPE: i32 = 2;
+let TK_EOF: i32 = 3;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The initial, before html and before head modes
+
+function quirksMode(): i32 {
+  if (getI32(T_FORCE_QUIRKS) != 0) return QUIRKS_FULL;
+  let nl = getI32(T_NAME_LEN);
+  if (nl != 4 || atomAt(inBase + getI32(T_NAME_OFF), 4) != A_HTML) return QUIRKS_FULL;
+  let pl = getI32(T_PUBLIC_LEN);
+  let sl = getI32(T_SYSTEM_LEN);
+  let pp = inBase + getI32(T_PUBLIC_OFF);
+  let sp = inBase + getI32(T_SYSTEM_OFF);
+  if (pl >= 0) {
+    if (matchAny(pp, pl, L_QUIRKS_PUBLIC, false) || matchAny(pp, pl, L_QUIRKS_PUBLIC_PREFIX, true)) return QUIRKS_FULL;
+  }
+  if (sl >= 0 && matchAny(sp, sl, L_QUIRKS_SYSTEM, false)) return QUIRKS_FULL;
+  if (pl >= 0) {
+    let html401 = matchAny(pp, pl, L_HTML401_PREFIX, true);
+    if (html401 && sl <= 0) return QUIRKS_FULL;
+    if (html401 || matchAny(pp, pl, L_LIMITED_PUBLIC_PREFIX, true)) return QUIRKS_LIMITED;
+  }
+  return QUIRKS_NONE;
+}
+
+function setQuirks(m: i32): void {
+  quirks = m;
+  if (m == QUIRKS_NONE) return;
+  let p = op(2);
+  setI32(p, OP_QUIRKS);
+  setI32(p + 4, m);
+}
+
+function doctype(): void {
+  let id = newNode(NK_OTHER, 0, 0);
+  let p = createOp(OP_DOCTYPE, 8, id);
+  setI32(p + 8, getI32(T_NAME_OFF));
+  setI32(p + 12, getI32(T_NAME_LEN));
+  setI32(p + 16, getI32(T_PUBLIC_OFF));
+  setI32(p + 20, getI32(T_PUBLIC_LEN));
+  setI32(p + 24, getI32(T_SYSTEM_OFF));
+  setI32(p + 28, getI32(T_SYSTEM_LEN));
+  if (!documentHasElement() && !documentHasDoctype()) insertAt(id, 0, -1);
+  setQuirks(quirksMode());
+  mode = M_BEFORE_HTML;
+}
+
+function documentHasDoctype(): boolean {
+  var c = getI32(node(0) + N_FIRST);
+  while (c >= 0) {
+    if (kindOf(c) == NK_OTHER && isDoctype(c)) return true;
+    c = getI32(node(c) + N_NEXT);
+  }
+  return false;
+}
+
+// A doctype is the only NK_OTHER node with N_Q 0.
+function isDoctype(id: i32): boolean {
+  return qOf(id) == 0;
+}
+
+function initialAnythingElse(): void {
+  setQuirks(QUIRKS_FULL);
+  mode = M_BEFORE_HTML;
+}
+
+function beforeHtmlAnythingElse(): void {
+  let el = createElement(NS_HTML, A_HTML, 0, 0, SRC_NONE);
+  locParent = 0;
+  locRef = -1;
+  insertElementAtPlace(el);
+  push(el);
+  mode = M_BEFORE_HEAD;
+}
+
+function beforeHeadAnythingElse(): void {
+  headPtr = insertSynthetic(A_HEAD);
+  mode = M_IN_HEAD;
+}
+
+function afterHeadAnythingElse(): void {
+  insertSynthetic(A_BODY);
+  framesetOk = true;
+  mode = M_IN_BODY;
+}
+
+function otherInitial(kind: i32): void {
+  if (kind == TK_COMMENT) {
+    insertMarkup(OP_COMMENT, 0);
+  } else if (kind == TK_PI) {
+    insertMarkup(OP_PI, 0);
+  } else if (kind == TK_DOCTYPE) {
+    doctype();
+  } else {
+    initialAnythingElse();
+    other(kind);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Start tags
+
+function start(): void {
+  let m = mode;
+  if (m == M_IN_BODY) {
+    startBody();
+    return;
+  }
+  if (m == M_IN_CELL) {
+    startCell();
+    return;
+  }
+  if (m == M_IN_ROW) {
+    startRow();
+    return;
+  }
+  if (m == M_IN_TABLE_BODY) {
+    startTableBody();
+    return;
+  }
+  if (m == M_IN_TABLE) {
+    startTable();
+    return;
+  }
+  if (m == M_IN_HEAD) {
+    startHead();
+    return;
+  }
+  if (m == M_IN_CAPTION) {
+    startCaption();
+    return;
+  }
+  if (m == M_IN_TEMPLATE) {
+    startTemplate();
+    return;
+  }
+  if (m == M_IN_COLUMN_GROUP) {
+    startColumnGroup();
+    return;
+  }
+  let a = getI32(T_ATOM);
+  if (m == M_INITIAL) {
+    initialAnythingElse();
+    start();
+    return;
+  }
+  if (m == M_BEFORE_HTML) {
+    if (a == A_HTML) {
+      let el = createForToken(NS_HTML, A_HTML);
+      locParent = 0;
+      locRef = -1;
+      insertElementAtPlace(el);
+      push(el);
+      mode = M_BEFORE_HEAD;
+      return;
+    }
+    beforeHtmlAnythingElse();
+    start();
+    return;
+  }
+  if (m == M_BEFORE_HEAD) {
+    if (a == A_HTML) {
+      startBody();
+      return;
+    }
+    if (a == A_HEAD) {
+      headPtr = insertHtml();
+      mode = M_IN_HEAD;
+      return;
+    }
+    beforeHeadAnythingElse();
+    start();
+    return;
+  }
+  if (m == M_IN_HEAD_NOSCRIPT) {
+    if (a == A_HTML) {
+      startBody();
+      return;
+    }
+    if (a == A_BASEFONT || a == A_BGSOUND || a == A_LINK || a == A_META || a == A_NOFRAMES || a == A_STYLE) {
+      startHead();
+      return;
+    }
+    if (a == A_HEAD || a == A_NOSCRIPT) return;
+    pop();
+    mode = M_IN_HEAD;
+    start();
+    return;
+  }
+  if (m == M_AFTER_HEAD) {
+    if (a == A_HTML) {
+      startBody();
+      return;
+    }
+    if (a == A_BODY) {
+      insertHtml();
+      framesetOk = false;
+      mode = M_IN_BODY;
+      return;
+    }
+    if (a == A_FRAMESET) {
+      insertHtml();
+      mode = M_IN_FRAMESET;
+      return;
+    }
+    if (((atomCat(a) >> 16) & 63) == BS_HEAD) {
+      let h = headPtr;
+      push(h);
+      startHead();
+      removeOpen(h);
+      return;
+    }
+    if (a == A_HEAD) return;
+    afterHeadAnythingElse();
+    start();
+    return;
+  }
+  if (m == M_AFTER_BODY || m == M_AFTER_AFTER_BODY) {
+    if (a == A_HTML) {
+      startBody();
+      return;
+    }
+    mode = M_IN_BODY;
+    start();
+    return;
+  }
+  if (m == M_IN_FRAMESET) {
+    if (a == A_HTML) startBody();
+    else if (a == A_FRAMESET) insertHtml();
+    else if (a == A_FRAME) {
+      insertHtml();
+      pop();
+    } else if (a == A_NOFRAMES) startHead();
+    return;
+  }
+  if (m == M_AFTER_FRAMESET || m == M_AFTER_AFTER_FRAMESET) {
+    if (a == A_HTML) startBody();
+    else if (a == A_NOFRAMES) startHead();
+  }
+}
+
+function rawText(state: i32): void {
+  insertHtml();
+  tokState = state;
+  origMode = mode;
+  mode = M_TEXT;
+}
+
+function startHead(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_HTML) {
+    startBody();
+    return;
+  }
+  if (a == A_BASE || a == A_BASEFONT || a == A_BGSOUND || a == A_LINK || a == A_META) {
+    insertHtml();
+    pop();
+    return;
+  }
+  if (a == A_TITLE) {
+    rawText(S_RCDATA);
+    return;
+  }
+  if ((a == A_NOSCRIPT && scripting) || a == A_NOFRAMES || a == A_STYLE) {
+    rawText(S_RAWTEXT);
+    return;
+  }
+  if (a == A_NOSCRIPT) {
+    insertHtml();
+    mode = M_IN_HEAD_NOSCRIPT;
+    return;
+  }
+  if (a == A_SCRIPT) {
+    rawText(S_SCRIPT);
+    return;
+  }
+  if (a == A_TEMPLATE) {
+    afePush(MARKER);
+    framesetOk = false;
+    mode = M_IN_TEMPLATE;
+    tmplPush(M_IN_TEMPLATE);
+    insertHtml();
+    return;
+  }
+  if (a == A_HEAD) return;
+  pop();
+  mode = M_AFTER_HEAD;
+  start();
+}
+
+function startBody(): void {
+  let a = getI32(T_ATOM);
+  let g = (atomCat(a) >> 16) & 63;
+  if (g == 0) {
+    reconstruct();
+    insertHtml();
+    return;
+  }
+  if (g == BS_FORMATTING) {
+    reconstruct();
+    pushFormatting(insertHtml());
+    return;
+  }
+  if (g == BS_BLOCK) {
+    closePInButtonScope();
+    insertHtml();
+    return;
+  }
+  if (g == BS_A) {
+    let fi = afeFindQ(A_A);
+    if (fi >= 0) {
+      let existing = afeAt(fi);
+      if (!adoption(A_A)) anyOtherEnd(A_A, 0, 0);
+      let ai = afeIndex(existing);
+      if (ai >= 0) afeRemoveAt(ai);
+      removeOpen(existing);
+    }
+    reconstruct();
+    pushFormatting(insertHtml());
+    return;
+  }
+  if (g == BS_VOID) {
+    reconstruct();
+    insertHtml();
+    pop();
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_HEAD) {
+    startHead();
+    return;
+  }
+  if (g == BS_LI || g == BS_DDDT) {
+    framesetOk = false;
+    var i = depth() - 1;
+    while (i >= 0) {
+      let n = openAt(i);
+      let q = qOf(n);
+      if (q == A_LI && g == BS_LI || (q == A_DD || q == A_DT) && g == BS_DDDT) {
+        impliedEnd(K_IMPLIED_END, q);
+        popUntilQ(q);
+        break;
+      }
+      if ((catOf(n) & K_SPECIAL) != 0 && q != A_ADDRESS && q != A_DIV && q != A_P) break;
+      i = i - 1;
+    }
+    closePInButtonScope();
+    insertHtml();
+    return;
+  }
+  if (g == BS_HEADING) {
+    closePInButtonScope();
+    if ((catOf(current()) & K_HEADING) != 0) pop();
+    insertHtml();
+    return;
+  }
+  if (g == BS_PRE) {
+    closePInButtonScope();
+    insertHtml();
+    skipLF = true;
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_TABLE) {
+    if (quirks != QUIRKS_FULL) closePInButtonScope();
+    insertHtml();
+    framesetOk = false;
+    mode = M_IN_TABLE;
+    return;
+  }
+  if (g == BS_INPUT) {
+    if (ctxQ == A_SELECT) return;
+    if (inScope(A_SELECT, K_SCOPE)) popUntilQ(A_SELECT);
+    reconstruct();
+    insertHtml();
+    pop();
+    if (!tokenAttrIs(A_TYPE, L_HIDDEN)) framesetOk = false;
+    return;
+  }
+  if (g == BS_HTML) {
+    if (templates > 0) return;
+    addAttrsFromToken(openAt(0));
+    return;
+  }
+  if (g == BS_BODY) {
+    if (depth() == 1 || qOf(openAt(1)) != A_BODY || templates > 0) return;
+    framesetOk = false;
+    addAttrsFromToken(openAt(1));
+    return;
+  }
+  if (g == BS_FRAMESET) {
+    if (depth() == 1 || qOf(openAt(1)) != A_BODY || !framesetOk) return;
+    let body = openAt(1);
+    if (parentOf(body) >= 0) removeNode(body);
+    popTo(1);
+    insertHtml();
+    mode = M_IN_FRAMESET;
+    return;
+  }
+  if (g == BS_FORM) {
+    if (formPtr != -1 && !inTemplateContents()) return;
+    closePInButtonScope();
+    let el = insertHtml();
+    if (!inTemplateContents()) formPtr = el;
+    return;
+  }
+  if (g == BS_PLAINTEXT) {
+    closePInButtonScope();
+    insertHtml();
+    tokState = S_PLAINTEXT;
+    return;
+  }
+  if (g == BS_BUTTON) {
+    if (inScope(A_BUTTON, K_SCOPE)) {
+      impliedEnd(K_IMPLIED_END, -1);
+      popUntilQ(A_BUTTON);
+    }
+    reconstruct();
+    insertHtml();
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_NOBR) {
+    reconstruct();
+    if (inScope(A_NOBR, K_SCOPE)) {
+      if (!adoption(A_NOBR)) anyOtherEnd(A_NOBR, 0, 0);
+      reconstruct();
+    }
+    pushFormatting(insertHtml());
+    return;
+  }
+  if (g == BS_APPLET) {
+    reconstruct();
+    insertHtml();
+    afePush(MARKER);
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_PARAM) {
+    insertHtml();
+    pop();
+    return;
+  }
+  if (g == BS_HR) {
+    closePInButtonScope();
+    if (inScope(A_SELECT, K_SCOPE)) impliedEnd(K_IMPLIED_END, -1);
+    insertHtml();
+    pop();
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_IMAGE) {
+    setI32(T_ATOM, A_IMG);
+    startBody();
+    return;
+  }
+  if (g == BS_TEXTAREA) {
+    insertHtml();
+    skipLF = true;
+    tokState = S_RCDATA;
+    origMode = mode;
+    framesetOk = false;
+    mode = M_TEXT;
+    return;
+  }
+  if (g == BS_XMP) {
+    closePInButtonScope();
+    reconstruct();
+    framesetOk = false;
+    rawText(S_RAWTEXT);
+    return;
+  }
+  if (g == BS_IFRAME) {
+    framesetOk = false;
+    rawText(S_RAWTEXT);
+    return;
+  }
+  if (g == BS_NOEMBED || (g == BS_NOSCRIPT && scripting)) {
+    rawText(S_RAWTEXT);
+    return;
+  }
+  if (g == BS_SELECT) {
+    if (ctxQ == A_SELECT) return;
+    if (inScope(A_SELECT, K_SCOPE)) {
+      popUntilQ(A_SELECT);
+      return;
+    }
+    reconstruct();
+    insertHtml();
+    framesetOk = false;
+    return;
+  }
+  if (g == BS_OPTION || g == BS_OPTGROUP) {
+    if (inScope(A_SELECT, K_SCOPE)) {
+      if (g == BS_OPTION) impliedEnd(K_IMPLIED_END, A_OPTGROUP);
+      else impliedEnd(K_IMPLIED_END, -1);
+    } else if (currentQ() == A_OPTION) {
+      pop();
+    }
+    reconstruct();
+    insertHtml();
+    return;
+  }
+  if (g == BS_RB || g == BS_RP) {
+    if (inScope(A_RUBY, K_SCOPE)) {
+      if (g == BS_RB) impliedEnd(K_IMPLIED_END, -1);
+      else impliedEnd(K_IMPLIED_END, A_RTC);
+    }
+    insertHtml();
+    return;
+  }
+  if (g == BS_MATH || g == BS_SVG) {
+    reconstruct();
+    var ns = NS_SVG;
+    if (g == BS_MATH) ns = NS_MATHML;
+    insertForeign(ns, a);
+    if (getI32(T_SELF_CLOSING) != 0) pop();
+    return;
+  }
+  if (g == BS_IGNORE) return;
+  // A noscript start tag with scripting disabled is an ordinary element.
+  reconstruct();
+  insertHtml();
+}
+
+function clearToContext(a: i32, b: i32, c: i32): void {
+  while (true) {
+    let q = currentQ();
+    if (q == a || q == b || q == c || q == A_TEMPLATE || q == A_HTML) return;
+    pop();
+  }
+}
+
+function startTable(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_CAPTION) {
+    clearToContext(A_TABLE, -1, -1);
+    afePush(MARKER);
+    insertHtml();
+    mode = M_IN_CAPTION;
+    return;
+  }
+  if (a == A_COLGROUP) {
+    clearToContext(A_TABLE, -1, -1);
+    insertHtml();
+    mode = M_IN_COLUMN_GROUP;
+    return;
+  }
+  if (a == A_COL) {
+    clearToContext(A_TABLE, -1, -1);
+    insertSynthetic(A_COLGROUP);
+    mode = M_IN_COLUMN_GROUP;
+    start();
+    return;
+  }
+  if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
+    clearToContext(A_TABLE, -1, -1);
+    insertHtml();
+    mode = M_IN_TABLE_BODY;
+    return;
+  }
+  if (a == A_TD || a == A_TH || a == A_TR) {
+    clearToContext(A_TABLE, -1, -1);
+    insertSynthetic(A_TBODY);
+    mode = M_IN_TABLE_BODY;
+    start();
+    return;
+  }
+  if (a == A_TABLE) {
+    if (!inScope(A_TABLE, K_TABLE_SCOPE)) return;
+    popUntilQ(A_TABLE);
+    resetMode();
+    start();
+    return;
+  }
+  if (a == A_STYLE || a == A_SCRIPT || a == A_TEMPLATE) {
+    startHead();
+    return;
+  }
+  if (a == A_INPUT && tokenAttrIs(A_TYPE, L_HIDDEN)) {
+    insertHtml();
+    pop();
+    return;
+  }
+  if (a == A_FORM) {
+    if (formPtr != -1 && !inTemplateContents()) return;
+    let el = insertHtml();
+    if (!inTemplateContents()) formPtr = el;
+    pop();
+    return;
+  }
+  foster = true;
+  startBody();
+  foster = false;
+}
+
+function startCaption(): void {
+  let a = getI32(T_ATOM);
+  if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
+    if (!inScope(A_CAPTION, K_TABLE_SCOPE)) return;
+    impliedEnd(K_IMPLIED_END, -1);
+    popUntilQ(A_CAPTION);
+    clearToMarker();
+    mode = M_IN_TABLE;
+    start();
+    return;
+  }
+  startBody();
+}
+
+function startColumnGroup(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_HTML) {
+    startBody();
+    return;
+  }
+  if (a == A_COL) {
+    insertHtml();
+    pop();
+    return;
+  }
+  if (a == A_TEMPLATE) {
+    startHead();
+    return;
+  }
+  if (currentQ() != A_COLGROUP) return;
+  pop();
+  mode = M_IN_TABLE;
+  start();
+}
+
+function startTableBody(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_TR) {
+    clearToContext(A_TBODY, A_TFOOT, A_THEAD);
+    insertHtml();
+    mode = M_IN_ROW;
+    return;
+  }
+  if (a == A_TH || a == A_TD) {
+    clearToContext(A_TBODY, A_TFOOT, A_THEAD);
+    insertSynthetic(A_TR);
+    mode = M_IN_ROW;
+    start();
+    return;
+  }
+  if (a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
+    if (!tableBodyInScope()) return;
+    clearToContext(A_TBODY, A_TFOOT, A_THEAD);
+    pop();
+    mode = M_IN_TABLE;
+    start();
+    return;
+  }
+  startTable();
+}
+
+function tableBodyInScope(): boolean {
+  return inScope(A_TBODY, K_TABLE_SCOPE) || inScope(A_THEAD, K_TABLE_SCOPE) || inScope(A_TFOOT, K_TABLE_SCOPE);
+}
+
+function startRow(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_TH || a == A_TD) {
+    clearToContext(A_TR, -1, -1);
+    insertHtml();
+    mode = M_IN_CELL;
+    afePush(MARKER);
+    return;
+  }
+  if (a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
+    if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+    clearToContext(A_TR, -1, -1);
+    pop();
+    mode = M_IN_TABLE_BODY;
+    start();
+    return;
+  }
+  startTable();
+}
+
+function closeCell(): void {
+  impliedEnd(K_IMPLIED_END, -1);
+  var i = depth() - 1;
+  while (i >= 0) {
+    let q = qOf(openAt(i));
+    if (q == A_TD || q == A_TH) break;
+    i = i - 1;
+  }
+  popTo(i);
+  clearToMarker();
+  mode = M_IN_ROW;
+}
+
+function startCell(): void {
+  let a = getI32(T_ATOM);
+  if ((atomCat(a) & K_TABLE_TAG) != 0 && a != A_TABLE && a != A_HTML && a != A_BODY) {
+    if (!inScope(A_TD, K_TABLE_SCOPE) && !inScope(A_TH, K_TABLE_SCOPE)) return;
+    closeCell();
+    start();
+    return;
+  }
+  startBody();
+}
+
+function startTemplate(): void {
+  let a = getI32(T_ATOM);
+  if (((atomCat(a) >> 16) & 63) == BS_HEAD) {
+    startHead();
+    return;
+  }
+  var m = M_IN_BODY;
+  if (a == A_CAPTION || a == A_COLGROUP || a == A_TBODY || a == A_TFOOT || a == A_THEAD) m = M_IN_TABLE;
+  else if (a == A_COL) m = M_IN_COLUMN_GROUP;
+  else if (a == A_TR) m = M_IN_TABLE_BODY;
+  else if (a == A_TD || a == A_TH) m = M_IN_ROW;
+  tmplPop();
+  tmplPush(m);
+  mode = m;
+  start();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// End tags
+
+// "Any other end tag" in body, for the tag with atom a (0: the name at nameOff/nameLen, relative to the input).
+function anyOtherEnd(a: i32, nameOff: i32, nameLen: i32): void {
+  var i = depth() - 1;
+  while (i >= 0) {
+    let n = openAt(i);
+    let q = qOf(n);
+    var same = false;
+    if (a != 0) same = q == a;
+    else same = q == 0 && getI32(node(n) + N_NLEN) == nameLen &&
+      sameBytes(inBase + getI32(node(n) + N_NAME), inBase + nameOff, nameLen);
+    if (same) {
+      impliedEnd(K_IMPLIED_END, q);
+      popTo(i);
+      return;
+    }
+    if ((catOf(n) & K_SPECIAL) != 0) return;
+    i = i - 1;
+  }
+}
+
+function end(): void {
+  let m = mode;
+  if (m == M_IN_BODY) {
+    endBody();
+    return;
+  }
+  let a = getI32(T_ATOM);
+  if (m == M_IN_CELL) {
+    if (a == A_TD || a == A_TH) {
+      if (!inScope(a, K_TABLE_SCOPE)) return;
+      impliedEnd(K_IMPLIED_END, -1);
+      popUntilQ(a);
+      clearToMarker();
+      mode = M_IN_ROW;
+      return;
+    }
+    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML) return;
+    if (a == A_TABLE || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
+      if (!inScope(a, K_TABLE_SCOPE)) return;
+      closeCell();
+      end();
+      return;
+    }
+    endBody();
+    return;
+  }
+  if (m == M_TEXT) {
+    pop();
+    mode = origMode;
+    return;
+  }
+  if (m == M_IN_ROW) {
+    if (a == A_TR) {
+      if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+      clearToContext(A_TR, -1, -1);
+      pop();
+      mode = M_IN_TABLE_BODY;
+      return;
+    }
+    if (a == A_TABLE) {
+      if (!inScope(A_TR, K_TABLE_SCOPE)) return;
+      clearToContext(A_TR, -1, -1);
+      pop();
+      mode = M_IN_TABLE_BODY;
+      end();
+      return;
+    }
+    if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
+      if (!inScope(a, K_TABLE_SCOPE) || !inScope(A_TR, K_TABLE_SCOPE)) return;
+      clearToContext(A_TR, -1, -1);
+      pop();
+      mode = M_IN_TABLE_BODY;
+      end();
+      return;
+    }
+    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TD || a == A_TH) return;
+    endTable();
+    return;
+  }
+  if (m == M_IN_TABLE_BODY) {
+    if (a == A_TBODY || a == A_TFOOT || a == A_THEAD) {
+      if (!inScope(a, K_TABLE_SCOPE)) return;
+      clearToContext(A_TBODY, A_TFOOT, A_THEAD);
+      pop();
+      mode = M_IN_TABLE;
+      return;
+    }
+    if (a == A_TABLE) {
+      if (!tableBodyInScope()) return;
+      clearToContext(A_TBODY, A_TFOOT, A_THEAD);
+      pop();
+      mode = M_IN_TABLE;
+      end();
+      return;
+    }
+    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TD || a == A_TH ||
+      a == A_TR) return;
+    endTable();
+    return;
+  }
+  if (m == M_IN_TABLE) {
+    endTable();
+    return;
+  }
+  if (m == M_IN_CAPTION) {
+    if (a == A_CAPTION || a == A_TABLE) {
+      if (!inScope(A_CAPTION, K_TABLE_SCOPE)) return;
+      impliedEnd(K_IMPLIED_END, -1);
+      popUntilQ(A_CAPTION);
+      clearToMarker();
+      mode = M_IN_TABLE;
+      if (a == A_TABLE) end();
+      return;
+    }
+    if (a == A_BODY || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TBODY || a == A_TD || a == A_TFOOT ||
+      a == A_TH || a == A_THEAD || a == A_TR) return;
+    endBody();
+    return;
+  }
+  if (m == M_IN_HEAD) {
+    endHead();
+    return;
+  }
+  if (m == M_IN_TEMPLATE) {
+    if (a == A_TEMPLATE) endHead();
+    return;
+  }
+  if (m == M_IN_COLUMN_GROUP) {
+    if (a == A_COLGROUP) {
+      if (currentQ() != A_COLGROUP) return;
+      pop();
+      mode = M_IN_TABLE;
+      return;
+    }
+    if (a == A_COL) return;
+    if (a == A_TEMPLATE) {
+      endHead();
+      return;
+    }
+    if (currentQ() != A_COLGROUP) return;
+    pop();
+    mode = M_IN_TABLE;
+    end();
+    return;
+  }
+  let anythingElse = a == A_HEAD || a == A_BODY || a == A_HTML || a == A_BR;
+  if (m == M_INITIAL) {
+    initialAnythingElse();
+    end();
+    return;
+  }
+  if (m == M_BEFORE_HTML) {
+    if (!anythingElse) return;
+    beforeHtmlAnythingElse();
+    end();
+    return;
+  }
+  if (m == M_BEFORE_HEAD) {
+    if (!anythingElse) return;
+    beforeHeadAnythingElse();
+    end();
+    return;
+  }
+  if (m == M_IN_HEAD_NOSCRIPT) {
+    if (a == A_NOSCRIPT) {
+      pop();
+      mode = M_IN_HEAD;
+      return;
+    }
+    if (a != A_BR) return;
+    pop();
+    mode = M_IN_HEAD;
+    end();
+    return;
+  }
+  if (m == M_AFTER_HEAD) {
+    if (a == A_TEMPLATE) {
+      endHead();
+      return;
+    }
+    if (a != A_BODY && a != A_HTML && a != A_BR) return;
+    afterHeadAnythingElse();
+    end();
+    return;
+  }
+  if (m == M_AFTER_BODY) {
+    if (a == A_HTML) {
+      if (!fragment) mode = M_AFTER_AFTER_BODY;
+      return;
+    }
+    mode = M_IN_BODY;
+    end();
+    return;
+  }
+  if (m == M_IN_FRAMESET) {
+    if (a != A_FRAMESET || current() == openAt(0)) return;
+    pop();
+    if (!fragment && currentQ() != A_FRAMESET) mode = M_AFTER_FRAMESET;
+    return;
+  }
+  if (m == M_AFTER_FRAMESET) {
+    if (a == A_HTML) mode = M_AFTER_AFTER_FRAMESET;
+    return;
+  }
+  if (m == M_AFTER_AFTER_BODY) {
+    mode = M_IN_BODY;
+    end();
+  }
+}
+
+function endHead(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_HEAD) {
+    pop();
+    mode = M_AFTER_HEAD;
+    return;
+  }
+  if (a == A_TEMPLATE) {
+    if (templates == 0) return;
+    impliedEnd(K_IMPLIED_END | K_THOROUGH, -1);
+    popUntilQ(A_TEMPLATE);
+    clearToMarker();
+    tmplPop();
+    resetMode();
+    return;
+  }
+  if (a != A_BODY && a != A_HTML && a != A_BR) return;
+  pop();
+  mode = M_AFTER_HEAD;
+  end();
+}
+
+function endTable(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_TABLE) {
+    if (!inScope(A_TABLE, K_TABLE_SCOPE)) return;
+    popUntilQ(A_TABLE);
+    resetMode();
+    return;
+  }
+  if ((atomCat(a) & K_TABLE_TAG) != 0) return;
+  if (a == A_TEMPLATE) {
+    endHead();
+    return;
+  }
+  foster = true;
+  endBody();
+  foster = false;
+}
+
+function endBody(): void {
+  let a = getI32(T_ATOM);
+  let g = atomCat(a) >>> 24;
+  if (g == 0) {
+    anyOtherEnd(a, getI32(T_NAME_OFF), getI32(T_NAME_LEN));
+    return;
+  }
+  if (g == BE_FORMATTING) {
+    if (!adoption(a)) anyOtherEnd(a, 0, 0);
+    return;
+  }
+  if (g == BE_BLOCK || g == BE_APPLET || g == BE_DDDT) {
+    if (!inScope(a, K_SCOPE)) return;
+    if (g == BE_DDDT) impliedEnd(K_IMPLIED_END, a);
+    else impliedEnd(K_IMPLIED_END, -1);
+    popUntilQ(a);
+    if (g == BE_APPLET) clearToMarker();
+    return;
+  }
+  if (g == BE_P) {
+    if (!inScope(A_P, K_SCOPE | K_BUTTON_SCOPE)) insertSynthetic(A_P);
+    closeP();
+    return;
+  }
+  if (g == BE_LI) {
+    if (!inScope(A_LI, K_SCOPE | K_LIST_SCOPE)) return;
+    impliedEnd(K_IMPLIED_END, A_LI);
+    popUntilQ(A_LI);
+    return;
+  }
+  if (g == BE_HEADING) {
+    if (!inScopeCat(K_HEADING, K_SCOPE)) return;
+    impliedEnd(K_IMPLIED_END, -1);
+    while ((catOf(current()) & K_HEADING) == 0) pop();
+    pop();
+    return;
+  }
+  if (g == BE_BODY || g == BE_HTML) {
+    if (!inScope(A_BODY, K_SCOPE)) return;
+    mode = M_AFTER_BODY;
+    if (g == BE_HTML) end();
+    return;
+  }
+  if (g == BE_FORM) {
+    if (!inTemplateContents()) {
+      let n = formPtr;
+      formPtr = -1;
+      if (n < 0 || !inScopeNode(n, K_SCOPE)) return;
+      impliedEnd(K_IMPLIED_END, -1);
+      removeOpen(n);
+      return;
+    }
+    if (!inScope(A_FORM, K_SCOPE)) return;
+    impliedEnd(K_IMPLIED_END, -1);
+    popUntilQ(A_FORM);
+    return;
+  }
+  if (g == BE_BR) {
+    setI32(T_ATTR_COUNT, 0);
+    reconstruct();
+    insertHtml();
+    pop();
+    framesetOk = false;
+    return;
+  }
+  endHead();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Comments, processing instructions, DOCTYPEs and end of file
+
+function other(kind: i32): void {
+  let m = mode;
+  if (m == M_INITIAL) {
+    otherInitial(kind);
+    return;
+  }
+  if (kind == TK_DOCTYPE) return;
+  if (kind != TK_EOF) {
+    var parent = -1;
+    if (m == M_BEFORE_HTML || m == M_AFTER_AFTER_BODY || m == M_AFTER_AFTER_FRAMESET) parent = 0;
+    else if (m == M_AFTER_BODY) parent = openAt(0);
+    if (kind == TK_COMMENT) insertMarkup(OP_COMMENT, parent);
+    else insertMarkup(OP_PI, parent);
+    return;
+  }
+  if (m == M_BEFORE_HTML) {
+    beforeHtmlAnythingElse();
+    other(kind);
+    return;
+  }
+  if (m == M_BEFORE_HEAD) {
+    beforeHeadAnythingElse();
+    other(kind);
+    return;
+  }
+  if (m == M_IN_HEAD) {
+    pop();
+    mode = M_AFTER_HEAD;
+    other(kind);
+    return;
+  }
+  if (m == M_IN_HEAD_NOSCRIPT) {
+    pop();
+    mode = M_IN_HEAD;
+    other(kind);
+    return;
+  }
+  if (m == M_AFTER_HEAD) {
+    afterHeadAnythingElse();
+    other(kind);
+    return;
+  }
+  if (m == M_TEXT) {
+    pop();
+    mode = origMode;
+    other(kind);
+    return;
+  }
+  if (m == M_IN_BODY || m == M_IN_TABLE || m == M_IN_CAPTION || m == M_IN_COLUMN_GROUP || m == M_IN_TABLE_BODY ||
+    m == M_IN_ROW || m == M_IN_CELL || m == M_IN_TEMPLATE) {
+    if (regLen(R_TMPL) == 0 || templates == 0) return;
+    popUntilQ(A_TEMPLATE);
+    clearToMarker();
+    tmplPop();
+    resetMode();
+    other(kind);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Foreign content
+
+function popToHtmlContent(): void {
+  while (true) {
+    let n = current();
+    if ((qOf(n) >> 16) == NS_HTML || (catOf(n) & (C_TEXT_IP | C_HTML_IP)) != 0) return;
+    pop();
+  }
+}
+
+function foreignStart(): void {
+  let a = getI32(T_ATOM);
+  if ((atomCat(a) & K_BREAKOUT) != 0 ||
+    (a == A_FONT && (tokenAttr(A_COLOR) != 0 || tokenAttr(A_FACE) != 0 || tokenAttr(A_SIZE) != 0))) {
+    popToHtmlContent();
+    start();
+    return;
+  }
+  let ns = acnQ() >> 16;
+  var atom = a;
+  if (ns == NS_SVG && (atomFlags(a) & AF_SVG_TAG_ADJ) != 0) atom = a + 1;
+  insertForeign(ns, atom);
+  if (getI32(T_SELF_CLOSING) != 0) pop();
+}
+
+// The lowercase atom of an element's atom (an SVG camelCase spelling's id follows its lowercase atom's).
+function lowerAtom(a: i32): i32 {
+  if (a > 1 && (atomFlags(a - 1) & AF_SVG_TAG_ADJ) != 0) return a - 1;
+  return a;
+}
+
+function foreignEnd(): void {
+  let a = getI32(T_ATOM);
+  if (a == A_BR || a == A_P) {
+    popToHtmlContent();
+    end();
+    return;
+  }
+  let nameOff = getI32(T_NAME_OFF);
+  let nameLen = getI32(T_NAME_LEN);
+  var i = depth() - 1;
+  while (true) {
+    if (i == 0) return;
+    let n = openAt(i);
+    let q = qOf(n);
+    var same = false;
+    let na = q & 0xffff;
+    if (a != 0) same = na != 0 && lowerAtom(na) == a;
+    else same = na == 0 && getI32(node(n) + N_NLEN) == nameLen &&
+      sameBytes(inBase + getI32(node(n) + N_NAME), inBase + nameOff, nameLen);
+    if (same) {
+      popTo(i);
+      return;
+    }
+    i = i - 1;
+    if ((qOf(openAt(i)) >> 16) == NS_HTML) {
+      end();
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The hooks (engine/sink-tree.zena)
+
+// Sets up the next parse: context 0 parses a document, otherwise a fragment in the context element with that atom
+// (-1 for a name that is not an atom), its namespace and the scripting flag in flags.
+export function treeConfig(context: i32, flags: i32): void {
+  cfgContext = context;
+  cfgFlags = flags;
+}
+
+// The tokenizer state a fragment parse starts in.
+export function treeInitialState(): i32 {
+  if (cfgContext <= 0 || ((cfgFlags >> F_NS_SHIFT) & 3) != NS_HTML) return S_DATA;
+  let a = cfgContext;
+  if (a == A_TITLE || a == A_TEXTAREA) return S_RCDATA;
+  if (a == A_STYLE || a == A_XMP || a == A_IFRAME || a == A_NOEMBED || a == A_NOFRAMES) return S_RAWTEXT;
+  if (a == A_SCRIPT) return S_SCRIPT;
+  if (a == A_NOSCRIPT && (cfgFlags & F_SCRIPTING) != 0) return S_RAWTEXT;
+  if (a == A_PLAINTEXT) return S_PLAINTEXT;
+  return S_DATA;
+}
+
+export function treeBegin(): void {
+  nodeCount = 0;
+  templates = 0;
+  headPtr = -1;
+  formPtr = -1;
+  framesetOk = true;
+  foster = false;
+  skipLF = false;
+  pendNonWs = false;
+  lastNew = -1;
+  lastText = -1;
+  scripting = (cfgFlags & F_SCRIPTING) != 0;
+  fragment = cfgContext != 0;
+  quirks = QUIRKS_NONE;
+  if (!fragment) {
+    ctxQ = -1;
+    ctxCat = 0;
+    newNode(NK_DOCUMENT, -1, 0);
+    mode = M_INITIAL;
+    return;
+  }
+  let ns = (cfgFlags >> F_NS_SHIFT) & 3;
+  var atom = cfgContext;
+  if (atom < 0) atom = 0;
+  if (ns == NS_SVG && (atomFlags(atom) & AF_SVG_TAG_ADJ) != 0) atom = atom + 1;
+  ctxQ = atom | (ns << 16);
+  ctxCat = elementCat(ns, atom, (cfgFlags & F_CONTEXT_HTML_IP) != 0);
+  quirks = (cfgFlags >> F_QUIRKS_SHIFT) & 3;
+  let root = newNode(NK_FRAGMENT, A_HTML, atomCat(A_HTML) & HTML_CAT_MASK);
+  push(root);
+  if (ctxQ == A_TEMPLATE) tmplPush(M_IN_TEMPLATE);
+  resetMode();
+  if ((cfgFlags & F_CONTEXT_FORM) != 0) formPtr = -2;
+}
+
+export function treeText(off: i32, len: i32): void {
+  var o = off;
+  var l = len;
+  if (skipLF) {
+    skipLF = false;
+    if (getU8(inBase + o) == 10) {
+      o = o + 1;
+      l = l - 1;
+    }
+  }
+  while (l > 0) {
+    var n = 0;
+    if (htmlRules(-1)) {
+      n = charsStep(o, l);
+    } else {
+      foreignChars(o, l);
+      n = l;
+    }
+    o = o + n;
+    l = l - n;
+  }
+}
+
+function beforeToken(): void {
+  skipLF = false;
+  if (mode == M_IN_TABLE_TEXT) flushTableText();
+}
+
+export function treeStartTag(): i32 {
+  beforeToken();
+  tokState = S_DATA;
+  if (htmlRules(getI32(T_ATOM))) start();
+  else foreignStart();
+  return tokState;
+}
+
+export function treeEndTag(): i32 {
+  beforeToken();
+  if (htmlRules(-2)) {
+    end();
+  } else if (getI32(T_ATOM) == A_SCRIPT && currentQ() == (A_SCRIPT | (NS_SVG << 16))) {
+    pop();
+  } else {
+    foreignEnd();
+  }
+  return S_DATA;
+}
+
+function markupToken(kind: i32): void {
+  beforeToken();
+  if (htmlRules(-2)) {
+    other(kind);
+    return;
+  }
+  if (kind == TK_COMMENT) insertMarkup(OP_COMMENT, -1);
+  else if (kind == TK_PI) insertMarkup(OP_PI, -1);
+}
+
+export function treeComment(): void {
+  markupToken(TK_COMMENT);
+}
+
+export function treeDoctype(): void {
+  markupToken(TK_DOCTYPE);
+}
+
+export function treeProcessingInstruction(): void {
+  markupToken(TK_PI);
+}
+
+export function treeEOF(): void {
+  beforeToken();
+  other(TK_EOF);
+}
+
+// The adjusted current node is in foreign content, where CDATA sections are allowed.
+export function treeCdataAllowed(): i32 {
+  if (depth() == 0 || (acnQ() >> 16) == NS_HTML) return 0;
+  return 1;
+}
+
+export function treeNodeCount(): i32 {
+  return nodeCount;
+}

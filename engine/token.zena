@@ -3,7 +3,7 @@
 // String fields are (offset, length) pairs relative to inBase: offsets below the input length point into the
 // input, larger ones into the arena that follows it.
 import { Memory } from 'zena:memory';
-import { getU8, getI32, setI32 } from './mem.zena';
+import { getU8, setU8, getI32, setI32 } from './mem.zena';
 import { SCAN_INPUT_ERR } from './chartable.zena';
 import { REG, DATA_END } from './layout.zena';
 import {
@@ -29,11 +29,18 @@ export let S_CDATA: i32 = 5;
 // An attribute record in R_ATTR: atom, name offset, name length, value offset, value length.
 export let ATTR_SIZE: i32 = 20;
 
-// Regions laid out in this order after the arena, each 16 bytes at REG: base, capacity, length (bytes).
+// Regions laid out in this order after the arena, each 16 bytes at REG: base, capacity, length (bytes). The tree
+// sink's working regions (node mirror, stacks, pending table text) sit below R_OUT so the sink's output, which grows
+// most, is last and grows without moving anything.
 export let R_IERR: i32 = 0;
 export let R_ERR: i32 = 1;
 export let R_ATTR: i32 = 2;
-export let R_OUT: i32 = 3;
+export let R_NODE: i32 = 3;
+export let R_OPEN: i32 = 4;
+export let R_AFE: i32 = 5;
+export let R_TMPL: i32 = 6;
+export let R_PEND: i32 = 7;
+export let R_OUT: i32 = 8;
 
 export var inBase: i32 = 0;
 var inCap: i32 = 0;
@@ -56,6 +63,10 @@ export function regLen(r: i32): i32 {
 
 export function regClear(r: i32): void {
   setI32(REG + r * 16 + 8, 0);
+}
+
+export function regSetLen(r: i32, n: i32): void {
+  setI32(REG + r * 16 + 8, n);
 }
 
 // Reserves n bytes at the end of region r and returns their address. Growing a region moves the regions above it,
@@ -94,6 +105,11 @@ export function inbuf(cap: i32): i32 {
     setI32(REG + R_IERR * 16 + 4, 256);
     setI32(REG + R_ERR * 16 + 4, 1024);
     setI32(REG + R_ATTR * 16 + 4, 1024);
+    setI32(REG + R_NODE * 16 + 4, 16384);
+    setI32(REG + R_OPEN * 16 + 4, 1024);
+    setI32(REG + R_AFE * 16 + 4, 256);
+    setI32(REG + R_TMPL * 16 + 4, 64);
+    setI32(REG + R_PEND * 16 + 4, 256);
     setI32(REG + R_OUT * 16 + 4, 65536);
   }
   if (cap > inCap) inCap = (cap + 15) & -16;
@@ -102,10 +118,14 @@ export function inbuf(cap: i32): i32 {
 }
 
 // Lays out the arena for len bytes of input after the input buffer, then the regions, and empties them. Returns the
-// arena's address. No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows.
+// arena's address. No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The
+// arena starts with U+FFFD for sinks to point at (fffdOff).
 export function layout(len: i32): i32 {
   let arena = (inBase + inCap + 16 + 15) & -16;
-  var at = (arena + len * 3 + 64 + 15) & -16;
+  setU8(arena, 0xef);
+  setU8(arena + 1, 0xbf);
+  setU8(arena + 2, 0xbd);
+  var at = (arena + 4 + len * 3 + 64 + 15) & -16;
   var r = 0;
   while (r <= R_OUT) {
     setI32(REG + r * 16, at);
@@ -115,7 +135,12 @@ export function layout(len: i32): i32 {
   }
   ensureMemory(at + 32);
   ieNext = 0;
-  return arena;
+  return arena + 4;
+}
+
+// The offset (from inBase) of the U+FFFD at the arena's start.
+export function fffdOff(): i32 {
+  return ((inBase + inCap + 16 + 15) & -16) - inBase;
 }
 
 function pushError(code: i32, off: i32): void {

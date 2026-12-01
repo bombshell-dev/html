@@ -1,9 +1,9 @@
 // Writes engine/hooks.zena, the tokenizer's sink seam, for one engine (scripts/build.sh runs it before each
-// compile). Only the chosen sink is in that engine's import graph. Usage: node scripts/gen/hooks.mjs <tokens>
+// compile). Only the chosen sink is in that engine's import graph. Usage: node scripts/gen/hooks.mjs <tokens|html>
 import fs from 'node:fs';
 import { GeneratorError, engineFile } from './layout.mjs';
 
-const SINKS = { tokens: 'sink-tokens.zena' };
+const SINKS = { tokens: 'sink-tokens.zena', html: 'sink-tree.zena' };
 const sink = SINKS[process.argv[2]];
 if (!sink) throw new GeneratorError('hooks.mjs', `unknown engine ${process.argv[2]}`);
 fs.writeFileSync(

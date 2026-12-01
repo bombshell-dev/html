@@ -57,3 +57,4 @@ engine() {
 }
 
 engine tokens engine/main-tokens.zena engine/chartable.wat engine/atoms.wat engine/entities.wat
+engine html engine/main-html.zena engine/chartable.wat engine/atoms.wat engine/entities.wat engine/treedata.wat
