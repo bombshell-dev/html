@@ -18,6 +18,7 @@ const wasmPath = process.argv[3] ?? new URL('build/html.wasm', root).pathname;
 const dir = new URL('vendor/corpus/', root);
 const files = readdirSync(dir).filter((f) => f.endsWith('.html'));
 const strings = files.map((f) => readFileSync(new URL(f, dir), 'utf8'));
+const ascii = strings.map((s) => s.replace(/[\u0080-\uffff]/g, '?'));
 const bytes = strings.map((s) => new TextEncoder().encode(s));
 const total = bytes.reduce((n, b) => n + b.length, 0);
 const engine = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasmPath)), {})
@@ -52,6 +53,9 @@ const engines: Record<string, () => void> = {
 	},
 	'parse() (string in, log copied out)': () => {
 		for (const s of strings) parse(s, { scripting: true });
+	},
+	'parse() (ASCII input)': () => {
+		for (const s of ascii) parse(s, { scripting: true });
 	},
 	'parse() + replay to plain objects': () => {
 		for (const s of strings) replay(parse(s, { scripting: true }), new PlainSink());

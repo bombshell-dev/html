@@ -2,7 +2,14 @@
 // An atom is a known tag or attribute name; the tokenizer interns names through atomAt so tree construction and
 // selector matching compare ids instead of bytes. Run: node scripts/gen/atoms.mjs
 import fs from 'node:fs';
-import { ATOM_BASE, ATOM_END, KEY_SLOTS, GeneratorError, dataModule, engineFile } from './layout.mjs';
+import {
+	ATOM_BASE,
+	ATOM_END,
+	KEY_SLOTS,
+	GeneratorError,
+	dataModule,
+	engineFile,
+} from './layout.mjs';
 
 import { BITS, BODY_END, BODY_START } from './categories.mjs';
 import { ADJUST, NAMES } from './names.mjs';
@@ -29,7 +36,10 @@ for (const entry of NAMES) {
 }
 const ids = new Map(ordered.map((a, i) => [a, i + 1]));
 if (ordered.length >= KEY_SLOTS) {
-	throw new GeneratorError('atoms.mjs', `${ordered.length} atoms overflow the ${KEY_SLOTS} stack index slots`);
+	throw new GeneratorError(
+		'atoms.mjs',
+		`${ordered.length} atoms overflow the ${KEY_SLOTS} stack index slots`,
+	);
 }
 const hashed = ordered.filter((a) => a.hashed);
 const MAX_LEN = Math.max(...hashed.map((a) => a.name.length));

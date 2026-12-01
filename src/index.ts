@@ -144,6 +144,7 @@ export class OpLogError extends Error {
 
 let engine: Exports | undefined;
 const atomNames: string[] = [];
+const ASCII = /^[^\u0080-\uffff]*$/;
 const encoder = new TextEncoder();
 // ignoreBOM keeps a U+FEFF at the start of a string, which is ordinary text everywhere but the start of a stream.
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -185,6 +186,13 @@ function contextArgs(x: Exports, context: string | FragmentContext): [number, nu
  */
 export function parse(html: string, options: ParseOptions = {}): OpLog {
 	const x = instance();
+	// V8's UTF-8 encoder runs near 1 GB/s even on one-byte strings, while Buffer's latin1 write is a memcpy, and
+	// ASCII is the same bytes in both.
+	if (typeof Buffer === 'function' && ASCII.test(html)) {
+		const base = x.inbuf(html.length);
+		Buffer.from(x.memory.buffer, base, html.length).write(html, 'latin1');
+		return run(html.length, options);
+	}
 	const cap = html.length * 3;
 	const base = x.inbuf(cap);
 	const { written } = encoder.encodeInto(html, new Uint8Array(x.memory.buffer, base, cap));
@@ -233,7 +241,14 @@ function unitTable(bytes: Uint8Array): Int32Array {
 	for (let k = 0; k < full; k++) {
 		const w = k * (BLOCK / 4);
 		const high =
-			(words[w]! | words[w + 1]! | words[w + 2]! | words[w + 3]! | words[w + 4]! | words[w + 5]! | words[w + 6]! | words[w + 7]!) &
+			(words[w]! |
+				words[w + 1]! |
+				words[w + 2]! |
+				words[w + 3]! |
+				words[w + 4]! |
+				words[w + 5]! |
+				words[w + 6]! |
+				words[w + 7]!) &
 			0x80808080;
 		if (high === 0) {
 			table[k] = units << 1;
@@ -332,7 +347,11 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 			i += 4;
 		} else if (code === Op.Insert) {
 			const ref = ops[i + 3]!;
-			sink.insert(nodes[ops[i + 1]!] as N, nodes[ops[i + 2]!] as N, ref < 0 ? null : (nodes[ref] as N));
+			sink.insert(
+				nodes[ops[i + 1]!] as N,
+				nodes[ops[i + 2]!] as N,
+				ref < 0 ? null : (nodes[ref] as N),
+			);
 			i += 4;
 		} else if (code === Op.AppendText) {
 			sink.appendText(nodes[ops[i + 1]!] as N, str(ops[i + 2]!, ops[i + 3]!));
@@ -358,7 +377,10 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 			i += 8;
 		} else if (code === Op.ProcessingInstruction) {
 			created(
-				sink.createProcessingInstruction(str(ops[i + 2]!, ops[i + 3]!), str(ops[i + 4]!, ops[i + 5]!)),
+				sink.createProcessingInstruction(
+					str(ops[i + 2]!, ops[i + 3]!),
+					str(ops[i + 4]!, ops[i + 5]!),
+				),
 				ops[i + 1]!,
 			);
 			i += 6;
