@@ -1,7 +1,7 @@
 // The test engine's ABI: the tokenizer over the token-stream sink, plus probes for the atom table.
 import { tokenize as run } from './tokenizer.zena';
 import { inbuf as inbufImpl, regBase, regLen, R_OUT, R_ERR } from './token.zena';
-import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl } from './atoms.zena';
+import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, sumLengths } from './atoms.zena';
 import { SCRATCH } from './layout.zena';
 
 @external("rt", "rt_guard")
@@ -54,4 +54,9 @@ export function atomText(id: i32): i32 {
 
 export function atomLen(id: i32): i32 {
   return atomLenImpl(id);
+}
+
+// Run once at instantiation by engine/rt.wat's start function.
+export function rt_init(): void {
+  sumLengths();
 }
