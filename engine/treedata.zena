@@ -8,3 +8,5 @@ export let L_LIMITED_PUBLIC_PREFIX: i32 = 57833;
 export let L_HIDDEN: i32 = 57904;
 export let L_TEXT_HTML: i32 = 57912;
 export let L_XHTML: i32 = 57923;
+// Reset rules: an HTML atom byte then its insertion mode byte; the list ends at a zero atom.
+export let L_RESET: i32 = 57946;

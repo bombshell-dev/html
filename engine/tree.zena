@@ -33,7 +33,7 @@ import {
   A_TYPE, A_UL, A_XMP,
 } from './atoms.zena';
 import {
-  L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN,
+  L_QUIRKS_PUBLIC, L_QUIRKS_SYSTEM, L_QUIRKS_PUBLIC_PREFIX, L_HTML401_PREFIX, L_LIMITED_PUBLIC_PREFIX, L_HIDDEN, L_RESET,
 } from './treedata.zena';
 import { nameIntern, nameFind, nameRec, nameHash, NR_HEAD } from './names.zena';
 import {
@@ -974,46 +974,29 @@ function adoption(subject: i32): boolean {
   return true;
 }
 
-// The topmost open element whose atom the reset rules name, so resetting walks no further than one lookup each.
+// Resets the insertion mode from the topmost open element the reset rules name (L_RESET), one lookup per rule
+// instead of a walk down the stack.
 function resetMode(): void {
-  var i = openIndexQ(A_HTML);
-  i = maxSlot(i, maxSlot(openIndexQ(A_TD), openIndexQ(A_TH)));
-  i = maxSlot(i, maxSlot(openIndexQ(A_TR), openIndexQ(A_TBODY)));
-  i = maxSlot(i, maxSlot(openIndexQ(A_THEAD), openIndexQ(A_TFOOT)));
-  i = maxSlot(i, maxSlot(openIndexQ(A_CAPTION), openIndexQ(A_COLGROUP)));
-  i = maxSlot(i, maxSlot(openIndexQ(A_TABLE), openIndexQ(A_TEMPLATE)));
-  i = maxSlot(i, maxSlot(openIndexQ(A_HEAD), openIndexQ(A_BODY)));
-  i = maxSlot(i, openIndexQ(A_FRAMESET));
-  let last = i <= 0;
-  var q = -1;
-  if (i >= 0) q = qOf(nodeAt(i));
-  if (last && fragment) q = ctxQ;
-  if ((q == A_TD || q == A_TH) && !last) {
-    mode = M_IN_CELL;
-  } else if (q == A_TR) {
-    mode = M_IN_ROW;
-  } else if (q == A_TBODY || q == A_THEAD || q == A_TFOOT) {
-    mode = M_IN_TABLE_BODY;
-  } else if (q == A_CAPTION) {
-    mode = M_IN_CAPTION;
-  } else if (q == A_COLGROUP) {
-    mode = M_IN_COLUMN_GROUP;
-  } else if (q == A_TABLE) {
-    mode = M_IN_TABLE;
-  } else if (q == A_TEMPLATE) {
-    mode = tmplCurrent();
-  } else if (q == A_HEAD && !last) {
-    mode = M_IN_HEAD;
-  } else if (q == A_BODY) {
-    mode = M_IN_BODY;
-  } else if (q == A_FRAMESET) {
-    mode = M_IN_FRAMESET;
-  } else if (q == A_HTML) {
-    if (headPtr < 0) mode = M_BEFORE_HEAD;
-    else mode = M_AFTER_HEAD;
-  } else {
-    mode = M_IN_BODY;
+  var i = -1;
+  var m = M_IN_BODY;
+  var contextMode = M_IN_BODY;
+  var t = L_RESET;
+  while (getU8(t) != 0) {
+    let a = getU8(t);
+    let s = keyTop(a);
+    if (s > i) {
+      i = s;
+      m = getU8(t + 1);
+    }
+    if (a == ctxQ) contextMode = getU8(t + 1);
+    t = t + 2;
   }
+  let last = i <= 0;
+  if (last && fragment) m = contextMode;
+  if (last && (m == M_IN_CELL || m == M_IN_HEAD)) m = M_IN_BODY;
+  else if (m == M_IN_TEMPLATE) m = tmplCurrent();
+  else if (m == M_BEFORE_HEAD && headPtr >= 0) m = M_AFTER_HEAD;
+  mode = m;
 }
 
 function isWs(c: i32): boolean {

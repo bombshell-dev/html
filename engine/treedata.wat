@@ -26,5 +26,6 @@
     "/w3c//dtd html experimental 19960712//&-//w3c//dtd html experimental 970421//\15-//w3c//dtd w3 htm"
     "l//\19-//w3o//dtd w3 html 3.0//#-//webtechs//dtd mozilla html 2.0//\1f-//webtechs//dtd mozilla html/"
     "/\00 -//w3c//dtd html 4.01 frameset//$-//w3c//dtd html 4.01 transitional//\00 -//w3c//dtd xhtml 1.0 "
-    "frameset//$-//w3c//dtd xhtml 1.0 transitional//\00\06hidden\00\09text/html\00\15application/xhtml+xml\00")
+    "frameset//$-//w3c//dtd xhtml 1.0 transitional//\00\06hidden\00\09text/html\00\15application/xhtml+xml\00}\0e\81\0e\85\0d"
+    "|\0c\82\0c\80\0c\17\0a\1c\0b{\08~\0f8\03\13\061\11<\02\00")
 )
