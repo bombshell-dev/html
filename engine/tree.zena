@@ -39,8 +39,8 @@ import { nameIntern, nameFind, nameRec, nameHash, NR_HEAD } from './names.zena';
 import {
   NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, N_AFE,
   N_ATTR, N_NATTR, C_HTML_IP, C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf,
-  kindOf, qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, tokenAttr, tokenAttrIs, elementCat,
-  createElement, cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, insertText,
+  qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, tokenAttr, tokenAttrIs, elementCat,
+  createElement, cloneElement, addAttrsFromToken, sameAttrs, insertText,
   createMarkup, createDoctype, quirksRecord,
 } from './oplog.zena';
 
@@ -779,7 +779,9 @@ function createForToken(ns: i32, atom: i32): i32 {
   return createElement(ns, atom, getI32(T_NAME_OFF), getI32(T_NAME_LEN), SRC_TOKEN);
 }
 
-// The appropriate place for inserting a node (override -1: the current node), in locParent and locRef.
+// The appropriate place for inserting a node (override -1: the current node), in locParent and locRef. It is never
+// the document: the stack of open elements is not empty by the time anything is placed, and the document's only
+// element child is the root element, so no open element or table's parent is the document.
 var locParent: i32 = 0;
 var locRef: i32 = -1;
 
@@ -810,18 +812,14 @@ function place(override: i32): void {
   locParent = target;
 }
 
-// Inserts the new element el at the place last computed, unless that place is a document that has an element.
-function insertElementAtPlace(el: i32): void {
-  if (kindOf(locParent) == NK_DOCUMENT && documentHasElement()) return;
-  insertAt(el, locParent, locRef);
-}
-
-// Inserts a foreign element for the current tag (insert an HTML element for it with ns NS_HTML) and pushes it.
+// Inserts a foreign element for the current tag (insert an HTML element for it with ns NS_HTML) and pushes it. A
+// foreign element whose tag is self-closing is popped again.
 function insertForeign(ns: i32, atom: i32): i32 {
   place(-1);
   let el = createForToken(ns, atom);
-  if (kindOf(locParent) != NK_DOCUMENT || !documentHasElement()) insertAt(el, locParent, locRef);
+  insertAt(el, locParent, locRef);
   push(el);
+  if (ns != NS_HTML && getI32(T_SELF_CLOSING) != 0) pop();
   return el;
 }
 
@@ -833,7 +831,7 @@ function insertHtml(): i32 {
 function insertSynthetic(atom: i32): i32 {
   place(-1);
   let el = createElement(NS_HTML, atom, 0, 0, SRC_NONE);
-  insertElementAtPlace(el);
+  insertAt(el, locParent, locRef);
   push(el);
   return el;
 }
@@ -841,7 +839,6 @@ function insertSynthetic(atom: i32): i32 {
 function insertCharsAt(off: i32, len: i32): void {
   if (len <= 0) return;
   place(-1);
-  if (kindOf(locParent) == NK_DOCUMENT) return;
   insertText(locParent, locRef, off, len);
 }
 
@@ -882,7 +879,7 @@ function reconstruct(): void {
   while (r >= 0) {
     place(-1);
     let el = cloneElement(afeAt(r));
-    insertElementAtPlace(el);
+    insertAt(el, locParent, locRef);
     push(el);
     afeSet(r, el);
     r = getI32(rec(r) + F_NEWER);
@@ -960,10 +957,7 @@ function adoption(subject: i32): boolean {
     if (parentOf(lastNode) >= 0 && refOk) removeNode(lastNode);
     // No hierarchy check: an open element is never an ancestor of one below it on the stack, and target is (or is
     // the parent of) an element below lastNode.
-    if (parentOf(lastNode) < 0 && refOk &&
-      !(kindOf(target) == NK_DOCUMENT && documentHasElement())) {
-      insertAt(lastNode, target, ref);
-    }
+    if (parentOf(lastNode) < 0 && refOk) insertAt(lastNode, target, ref);
     let ne = cloneElement(fe);
     afeEnter(ne, bookmark, getI32(rec(fi) + F_ARK));
     afeRemoveAt(fi);
@@ -1230,9 +1224,7 @@ function anythingElse(): void {
     mode = M_BEFORE_HTML;
   } else if (m == M_BEFORE_HTML) {
     let el = createElement(NS_HTML, A_HTML, 0, 0, SRC_NONE);
-    locParent = 0;
-    locRef = -1;
-    insertElementAtPlace(el);
+    insertAt(el, 0, -1);
     push(el);
     mode = M_BEFORE_HEAD;
   } else if (m == M_BEFORE_HEAD) {
@@ -1311,9 +1303,7 @@ function start(): void {
   if (m == M_BEFORE_HTML) {
     if (a == A_HTML) {
       let el = createForToken(NS_HTML, A_HTML);
-      locParent = 0;
-      locRef = -1;
-      insertElementAtPlace(el);
+      insertAt(el, 0, -1);
       push(el);
       mode = M_BEFORE_HEAD;
       return;
@@ -1672,7 +1662,6 @@ function startBody(): void {
     var ns = NS_SVG;
     if (g == BS_MATH) ns = NS_MATHML;
     insertForeign(ns, a);
-    if (getI32(T_SELF_CLOSING) != 0) pop();
     return;
   }
   if (g == BS_IGNORE) return;
@@ -2231,7 +2220,6 @@ function foreignStart(): void {
   var atom = a;
   if (ns == NS_SVG && (atomFlags(a) & AF_SVG_TAG_ADJ) != 0) atom = a + 1;
   insertForeign(ns, atom);
-  if (getI32(T_SELF_CLOSING) != 0) pop();
 }
 
 // The lowercase atom of an element's atom (an SVG camelCase spelling's id follows its lowercase atom's).

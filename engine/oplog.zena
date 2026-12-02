@@ -490,15 +490,6 @@ export function sameAttrs(a: i32, b: i32): boolean {
   return true;
 }
 
-export function documentHasElement(): boolean {
-  var c = getI32(node(0) + N_FIRST);
-  while (c >= 0) {
-    if (kindOf(c) == NK_ELEMENT) return true;
-    c = getI32(node(c) + N_NEXT);
-  }
-  return false;
-}
-
 // Inserts text at (parent, ref), appending it to the text node before that point if there is one.
 export function insertText(parent: i32, ref: i32, off: i32, len: i32): void {
   var prev = -1;
