@@ -40,7 +40,7 @@ import {
   NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, N_AFE,
   N_ATTR, N_NATTR, C_HTML_IP, C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf,
   kindOf, qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, tokenAttr, tokenAttrIs, elementCat,
-  createElement, cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, documentHasDoctype, insertText,
+  createElement, cloneElement, addAttrsFromToken, sameAttrs, documentHasElement, insertText,
   createMarkup, createDoctype, quirksRecord,
 } from './oplog.zena';
 
@@ -1214,9 +1214,10 @@ function setQuirks(m: i32): void {
   if (m != QUIRKS_NONE) quirksRecord(m);
 }
 
+// Only the initial mode takes a DOCTYPE, and it leaves that mode for good, so the document is still empty of
+// elements and DOCTYPEs here.
 function doctype(): void {
-  let id = createDoctype();
-  if (!documentHasElement() && !documentHasDoctype()) insertAt(id, 0, -1);
+  insertAt(createDoctype(), 0, -1);
   setQuirks(quirksMode());
   mode = M_BEFORE_HTML;
 }

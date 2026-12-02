@@ -499,20 +499,6 @@ export function documentHasElement(): boolean {
   return false;
 }
 
-export function documentHasDoctype(): boolean {
-  var c = getI32(node(0) + N_FIRST);
-  while (c >= 0) {
-    if (kindOf(c) == NK_OTHER && isDoctype(c)) return true;
-    c = getI32(node(c) + N_NEXT);
-  }
-  return false;
-}
-
-// A doctype is the only NK_OTHER node with qualified atom 0 (createDoctype).
-export function isDoctype(id: i32): boolean {
-  return qOf(id) == 0;
-}
-
 // Inserts text at (parent, ref), appending it to the text node before that point if there is one.
 export function insertText(parent: i32, ref: i32, off: i32, len: i32): void {
   var prev = -1;
