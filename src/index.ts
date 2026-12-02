@@ -323,10 +323,17 @@ function run(len: number, options: ParseOptions): OpLog {
 	if (status === Status.log) throw new LimitError('logBytes', logBytes);
 	if (status === Status.memory) throw new ResourceError('memory');
 	if (status !== Status.ok) throw new ResourceError('input');
+	// One copy holds the log and then the text, since each buffer a parse allocates costs more than its bytes.
 	const log = x.log();
+	const logLen = x.logLen();
+	const textLen = x.textEnd() - base;
+	const out = new Uint8Array(logLen + textLen);
+	const memory = x.memory.buffer;
+	out.set(new Uint8Array(memory, log, logLen));
+	out.set(new Uint8Array(memory, base, textLen), logLen);
 	return {
-		ops: new Int32Array(x.memory.buffer.slice(log, log + x.logLen())),
-		text: new Uint8Array(x.memory.buffer.slice(base, x.textEnd())),
+		ops: new Int32Array(out.buffer, 0, logLen >> 2),
+		text: out.subarray(logLen),
 		nodeCount: x.nodeCount(),
 		fragment: options.context !== undefined,
 	};
