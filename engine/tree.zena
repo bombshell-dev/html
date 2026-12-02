@@ -1117,9 +1117,7 @@ function charsStep(off: i32, len: i32): i32 {
   let ws = wsPrefix(off, len);
   if (m == M_INITIAL || m == M_BEFORE_HTML || m == M_BEFORE_HEAD) {
     if (ws > 0) return ws;
-    if (m == M_INITIAL) initialAnythingElse();
-    else if (m == M_BEFORE_HTML) beforeHtmlAnythingElse();
-    else beforeHeadAnythingElse();
+    anythingElse();
     return 0;
   }
   if (m == M_IN_HEAD || m == M_IN_HEAD_NOSCRIPT || m == M_AFTER_HEAD) {
@@ -1127,15 +1125,7 @@ function charsStep(off: i32, len: i32): i32 {
       insertCharsAt(off, ws);
       return ws;
     }
-    if (m == M_IN_HEAD) {
-      pop();
-      mode = M_AFTER_HEAD;
-    } else if (m == M_IN_HEAD_NOSCRIPT) {
-      pop();
-      mode = M_IN_HEAD;
-    } else {
-      afterHeadAnythingElse();
-    }
+    anythingElse();
     return 0;
   }
   if (m == M_IN_COLUMN_GROUP) {
@@ -1231,29 +1221,33 @@ function doctype(): void {
   mode = M_BEFORE_HTML;
 }
 
-function initialAnythingElse(): void {
-  setQuirks(QUIRKS_FULL);
-  mode = M_BEFORE_HTML;
-}
-
-function beforeHtmlAnythingElse(): void {
-  let el = createElement(NS_HTML, A_HTML, 0, 0, SRC_NONE);
-  locParent = 0;
-  locRef = -1;
-  insertElementAtPlace(el);
-  push(el);
-  mode = M_BEFORE_HEAD;
-}
-
-function beforeHeadAnythingElse(): void {
-  headPtr = insertSynthetic(A_HEAD);
-  mode = M_IN_HEAD;
-}
-
-function afterHeadAnythingElse(): void {
-  insertSynthetic(A_BODY);
-  framesetOk = true;
-  mode = M_IN_BODY;
+// The "anything else" entry of the modes before "in body", which acts and leaves the token to be reprocessed.
+function anythingElse(): void {
+  let m = mode;
+  if (m == M_INITIAL) {
+    setQuirks(QUIRKS_FULL);
+    mode = M_BEFORE_HTML;
+  } else if (m == M_BEFORE_HTML) {
+    let el = createElement(NS_HTML, A_HTML, 0, 0, SRC_NONE);
+    locParent = 0;
+    locRef = -1;
+    insertElementAtPlace(el);
+    push(el);
+    mode = M_BEFORE_HEAD;
+  } else if (m == M_BEFORE_HEAD) {
+    headPtr = insertSynthetic(A_HEAD);
+    mode = M_IN_HEAD;
+  } else if (m == M_IN_HEAD) {
+    pop();
+    mode = M_AFTER_HEAD;
+  } else if (m == M_IN_HEAD_NOSCRIPT) {
+    pop();
+    mode = M_IN_HEAD;
+  } else {
+    insertSynthetic(A_BODY);
+    framesetOk = true;
+    mode = M_IN_BODY;
+  }
 }
 
 function otherInitial(kind: i32): void {
@@ -1264,7 +1258,7 @@ function otherInitial(kind: i32): void {
   } else if (kind == TK_DOCTYPE) {
     doctype();
   } else {
-    initialAnythingElse();
+    anythingElse();
     other(kind);
   }
 }
@@ -1309,7 +1303,7 @@ function start(): void {
   }
   let a = getI32(T_ATOM);
   if (m == M_INITIAL) {
-    initialAnythingElse();
+    anythingElse();
     start();
     return;
   }
@@ -1323,7 +1317,7 @@ function start(): void {
       mode = M_BEFORE_HEAD;
       return;
     }
-    beforeHtmlAnythingElse();
+    anythingElse();
     start();
     return;
   }
@@ -1337,7 +1331,7 @@ function start(): void {
       mode = M_IN_HEAD;
       return;
     }
-    beforeHeadAnythingElse();
+    anythingElse();
     start();
     return;
   }
@@ -1351,8 +1345,7 @@ function start(): void {
       return;
     }
     if (a == A_HEAD || a == A_NOSCRIPT) return;
-    pop();
-    mode = M_IN_HEAD;
+    anythingElse();
     start();
     return;
   }
@@ -1380,7 +1373,7 @@ function start(): void {
       return;
     }
     if (a == A_HEAD) return;
-    afterHeadAnythingElse();
+    anythingElse();
     start();
     return;
   }
@@ -1452,8 +1445,7 @@ function startHead(): void {
     return;
   }
   if (a == A_HEAD) return;
-  pop();
-  mode = M_AFTER_HEAD;
+  anythingElse();
   start();
 }
 
@@ -2012,21 +2004,21 @@ function end(): void {
     end();
     return;
   }
-  let anythingElse = a == A_HEAD || a == A_BODY || a == A_HTML || a == A_BR;
+  let reprocessed = a == A_HEAD || a == A_BODY || a == A_HTML || a == A_BR;
   if (m == M_INITIAL) {
-    initialAnythingElse();
+    anythingElse();
     end();
     return;
   }
   if (m == M_BEFORE_HTML) {
-    if (!anythingElse) return;
-    beforeHtmlAnythingElse();
+    if (!reprocessed) return;
+    anythingElse();
     end();
     return;
   }
   if (m == M_BEFORE_HEAD) {
-    if (!anythingElse) return;
-    beforeHeadAnythingElse();
+    if (!reprocessed) return;
+    anythingElse();
     end();
     return;
   }
@@ -2037,8 +2029,7 @@ function end(): void {
       return;
     }
     if (a != A_BR) return;
-    pop();
-    mode = M_IN_HEAD;
+    anythingElse();
     end();
     return;
   }
@@ -2048,7 +2039,7 @@ function end(): void {
       return;
     }
     if (a != A_BODY && a != A_HTML && a != A_BR) return;
-    afterHeadAnythingElse();
+    anythingElse();
     end();
     return;
   }
@@ -2094,8 +2085,7 @@ function endHead(): void {
     return;
   }
   if (a != A_BODY && a != A_HTML && a != A_BR) return;
-  pop();
-  mode = M_AFTER_HEAD;
+  anythingElse();
   end();
 }
 
@@ -2202,18 +2192,8 @@ function other(kind: i32): void {
       else insertMarkup(OP_PI, parent);
       return;
     }
-    if (m == M_BEFORE_HTML) {
-      beforeHtmlAnythingElse();
-    } else if (m == M_BEFORE_HEAD) {
-      beforeHeadAnythingElse();
-    } else if (m == M_IN_HEAD) {
-      pop();
-      mode = M_AFTER_HEAD;
-    } else if (m == M_IN_HEAD_NOSCRIPT) {
-      pop();
-      mode = M_IN_HEAD;
-    } else if (m == M_AFTER_HEAD) {
-      afterHeadAnythingElse();
+    if (m <= M_AFTER_HEAD) {
+      anythingElse();
     } else if (m == M_TEXT) {
       pop();
       mode = origMode;
