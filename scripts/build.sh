@@ -46,7 +46,9 @@ engine() {
   "$BIN/wasm-merge" $G "$OUT/$name.zena.wasm" engine "$OUT/rt.wasm" rt $args $FEATURES -o "$OUT/$name.merged.wasm"
   "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@rt_*" -o "$OUT/$name.merged.wasm"
   # -Oz rather than typestrip's -O2: smaller at the same throughput for the tokenizer (docs/decisions.md).
-  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES $CLOSED -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
+  # No memory-packing: splitting the tables at their zero runs saves raw bytes, but each extra segment's header
+  # costs more under brotli than the zeros it drops.
+  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES $CLOSED --skip-pass=memory-packing -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
   imports=$("$BIN/wasm-dis" "$OUT/$name.wasm" | grep -c '(import ' || true)
   if [ "$imports" != 0 ]; then
     echo "build: $OUT/$name.wasm has $imports imports" >&2
