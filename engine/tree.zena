@@ -1923,13 +1923,14 @@ function end(): void {
       mode = M_IN_ROW;
       return;
     }
-    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML) return;
-    if (a == A_TABLE || a == A_TBODY || a == A_TFOOT || a == A_THEAD || a == A_TR) {
+    let c = atomCat(a);
+    if ((c & K_FOSTER) != 0) {
       if (!inScope(a, SCOPE_TABLE)) return;
       closeCell();
       end();
       return;
     }
+    if ((c & K_TABLE_TAG) != 0) return;
     endBody();
     return;
   }
@@ -1962,7 +1963,6 @@ function end(): void {
       end();
       return;
     }
-    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TD || a == A_TH) return;
     endTable();
     return;
   }
@@ -1982,8 +1982,6 @@ function end(): void {
       end();
       return;
     }
-    if (a == A_BODY || a == A_CAPTION || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TD || a == A_TH ||
-      a == A_TR) return;
     endTable();
     return;
   }
@@ -2001,8 +1999,7 @@ function end(): void {
       if (a == A_TABLE) end();
       return;
     }
-    if (a == A_BODY || a == A_COL || a == A_COLGROUP || a == A_HTML || a == A_TBODY || a == A_TD || a == A_TFOOT ||
-      a == A_TH || a == A_THEAD || a == A_TR) return;
+    if ((atomCat(a) & K_TABLE_TAG) != 0) return;
     endBody();
     return;
   }
