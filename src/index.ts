@@ -235,19 +235,29 @@ function atomName(x: Exports, id: number): string {
 	return name;
 }
 
-function contextArgs(x: Exports, context: string | FragmentContext): [number, number] {
-	const c = typeof context === 'string' ? { name: context } : context;
-	const bytes = encoder.encode(c.name.toLowerCase());
+// The last context name and its atom, so a host that parses many fragments in one context element looks it up once.
+let contextName: string | undefined;
+let contextAtomId = -1;
+
+function contextAtom(x: Exports, name: string): number {
+	if (name === contextName) return contextAtomId;
+	const bytes = encoder.encode(name.toLowerCase());
 	let atom = -1;
 	if (bytes.length <= 32) {
 		new Uint8Array(x.memory.buffer, x.scratch(), bytes.length).set(bytes);
 		atom = x.atom(x.scratch(), bytes.length) || -1;
 	}
+	contextName = name;
+	contextAtomId = atom;
+	return atom;
+}
+
+function contextFlags(c: FragmentContext): number {
 	let flags = NS_CODE[c.namespace ?? Namespace.HTML] << FLAG.nsShift;
 	if (c.htmlIntegrationPoint) flags |= FLAG.htmlIntegrationPoint;
 	if (c.inForm) flags |= FLAG.inForm;
 	flags |= QUIRKS.indexOf(c.quirksMode ?? 'no-quirks') << FLAG.quirksShift;
-	return [atom, flags];
+	return flags;
 }
 
 /**
@@ -298,7 +308,12 @@ function run(len: number, options: ParseOptions): OpLog {
 	const base = x.inbuf(len);
 	let context = 0;
 	let flags = 0;
-	if (options.context !== undefined) [context, flags] = contextArgs(x, options.context);
+	const c = options.context;
+	if (typeof c === 'string') context = contextAtom(x, c);
+	else if (c !== undefined) {
+		context = contextAtom(x, c.name);
+		flags = contextFlags(c);
+	}
 	if (options.scripting) flags |= FLAG.scripting;
 	if (options.fastPath === false) flags |= FLAG.full;
 	const nodes = limitArg('nodes', options.limits);
