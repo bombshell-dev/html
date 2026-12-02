@@ -820,7 +820,7 @@ function insertElementAtPlace(el: i32): void {
 function insertForeign(ns: i32, atom: i32): i32 {
   place(-1);
   let el = createForToken(ns, atom);
-  insertElementAtPlace(el);
+  if (kindOf(locParent) != NK_DOCUMENT || !documentHasElement()) insertAt(el, locParent, locRef);
   push(el);
   return el;
 }
