@@ -43,7 +43,7 @@
 		"check:engine": "node scripts/engine.mjs --check",
 		"prepack": "test -f dist/wasm.mjs || { echo \"prepack: run pnpm build first\" >&2; exit 1; }",
 		"vendor": "./scripts/vendor.sh",
-		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run test/",
+		"test": "./scripts/vendor.sh && ./scripts/corpus.sh && ./scripts/build.sh && vitest run test/",
 		"bench": "node scripts/bench.ts",
 		"bench:tree": "node scripts/bench-tree.ts",
 		"metrics": "node scripts/metrics.ts",
