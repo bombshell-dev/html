@@ -2268,7 +2268,7 @@ export function treeInitialState(): i32 {
 }
 
 export function treeBegin(): void {
-  oplogBegin();
+  oplogBegin(false);
   templates = 0;
   stackBegin();
   afeBegin();

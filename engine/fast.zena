@@ -146,7 +146,7 @@ function closeItem(a: i32, b: i32): boolean {
 }
 
 export function fastBegin(): void {
-  oplogBegin();
+  oplogBegin(true);
   result = FAST_OK;
   skipLF = false;
   pOpen = 0;

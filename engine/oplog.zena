@@ -89,7 +89,12 @@ var attrsOn0: i32 = -1;
 var attrsOn1: i32 = -1;
 
 // Empties the mirror; the caller creates node 0 next. (token.zena's layout empties the log.)
-export function oplogBegin(): void {
+// The fast path reads only a node's kind, qualified atom, category, name and last child, and a bail reparses from
+// scratch, so its mirror records skip the sibling links and the full builder's fields.
+var slim: boolean = false;
+
+export function oplogBegin(slimMirror: boolean): void {
+  slim = slimMirror;
   nodeCount = 0;
   attrsOn0 = -1;
   attrsOn1 = -1;
@@ -131,14 +136,15 @@ export function newNode(kind: i32, q: i32, cat: i32): i32 {
   let id = nodeCount;
   nodeCount = nodeCount + 1;
   let n = regPush(R_NODE, NODE_SIZE);
-  setI32(n + N_PARENT, -1);
-  setI32(n + N_FIRST, -1);
   setI32(n + N_LAST, -1);
-  setI32(n + N_PREV, -1);
-  setI32(n + N_NEXT, -1);
   setI32(n + N_KIND, kind);
   setI32(n + N_Q, q);
   setI32(n + N_CAT, cat);
+  if (slim) return id;
+  setI32(n + N_PARENT, -1);
+  setI32(n + N_FIRST, -1);
+  setI32(n + N_PREV, -1);
+  setI32(n + N_NEXT, -1);
   setI32(n + N_NAME, 0);
   setI32(n + N_NLEN, 0);
   setI32(n + N_ATTR, 0);
@@ -151,8 +157,12 @@ export function newNode(kind: i32, q: i32, cat: i32): i32 {
 
 // Links child (detached) into parent before ref (-1: as the last child).
 export function link(child: i32, parent: i32, ref: i32): void {
-  let c = node(child);
   let p = node(parent);
+  if (slim) {
+    setI32(p + N_LAST, child);
+    return;
+  }
+  let c = node(child);
   setI32(c + N_PARENT, parent);
   setI32(c + N_NEXT, ref);
   if (ref < 0) {
