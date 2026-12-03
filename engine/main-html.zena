@@ -1,0 +1,106 @@
+// The shipping engine's ABI (wit/html.wit): the tokenizer over tree construction, writing an op log
+// (docs/op-log.md).
+import { tokenize, arenaEnd } from './tokenizer.zena';
+import {
+  inbuf as inbufImpl, inputFits, setBudget, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT,
+} from './token.zena';
+import { mirrorBytes } from './oplog.zena';
+import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
+import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
+import { routeFast } from './sink-tree.zena';
+import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms } from './atoms.zena';
+import { initEntities } from './entities.zena';
+import { SCRATCH } from './layout.zena';
+import { sipKey } from './sip.zena';
+
+@external("rt", "rt_guard")
+declare function guard(len: i32, context: i32, flags: i32): i32;
+
+export function inbuf(cap: i32): i32 {
+  return inbufImpl(cap);
+}
+
+// Keys the hashes of tables indexed by input bytes. The output never depends on the key.
+export function seed(a: i32, b: i32, c: i32, d: i32): void {
+  sipKey(a, b, c, d);
+}
+
+// Parses len bytes of UTF-8 at inbuf's address: a document when context is 0, otherwise a fragment in the context
+// element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena, and F_FULL in
+// engine/fast.zena to skip the fast path. maxNodes and maxLog are the host's budget (0: none). Returns 0, or ST_* in
+// engine/token.zena when the parse could not finish.
+export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog: i32): i32 {
+  // A parse that failed may have stopped while routed to the fast path.
+  routeFast(false);
+  if (!inputFits(len)) return ST_INPUT;
+  setBudget(mirrorBytes(maxNodes), maxLog);
+  return guard(len, context, flags);
+}
+
+export function rt_body(len: i32, context: i32, flags: i32): i32 {
+  treeConfig(context, flags);
+  fastReset();
+  if (fastEligible(context, flags)) {
+    routeFast(true);
+    tokenize(len, S_DATA, SCRATCH, -1);
+    routeFast(false);
+    if (fastResultImpl() == FAST_OK) return 0;
+  }
+  tokenize(len, treeInitialState(), SCRATCH, -1);
+  return 0;
+}
+
+// How the last parse went: FAST_* in engine/fast.zena (0: the fast path was not tried, 1: it built the log, more: the
+// reason it bailed to the full builder).
+export function fastResult(): i32 {
+  return fastResultImpl();
+}
+
+export function log(): i32 {
+  return regBase(R_OUT);
+}
+
+export function logLen(): i32 {
+  return regLen(R_OUT);
+}
+
+export function nodeCount(): i32 {
+  return treeNodeCount();
+}
+
+// The end of the bytes the log's strings point into, which start at inbuf's address.
+export function textEnd(): i32 {
+  return arenaEnd();
+}
+
+export function errors(): i32 {
+  return regBase(R_ERR);
+}
+
+export function errorCount(): i32 {
+  return regLen(R_ERR) >> 3;
+}
+
+// 64 bytes for the host to write a name into for atom().
+export function scratch(): i32 {
+  return SCRATCH;
+}
+
+// The atom id of the n lowercase bytes at p, or 0.
+export function atom(p: i32, n: i32): i32 {
+  return atomAt(p, n);
+}
+
+export function atomText(id: i32): i32 {
+  return atomTextImpl(id);
+}
+
+export function atomLen(id: i32): i32 {
+  return atomLenImpl(id);
+}
+
+// Run once at instantiation by engine/rt.wat's start function.
+export function rt_init(): void {
+  initAtoms();
+  initEntities();
+}

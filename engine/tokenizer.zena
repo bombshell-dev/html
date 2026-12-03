@@ -1,0 +1,1334 @@
+// The WHATWG HTML tokenizer (https://html.spec.whatwg.org/multipage/parsing.html#tokenization). Each state is a
+// function of the input position that tail-calls the next state, so a transition is a jump and the call stack never
+// grows. States that append runs of characters scan whole runs (rt.wat's SIMD scan, or a byte-class loop for short
+// runs such as names) instead of dispatching per character.
+//
+// Strings are built by one builder at a time: it points into the input while what it holds is one contiguous,
+// untransformed run, and moves to the arena on the first byte the input does not hold (a lowercased letter, a
+// character reference, U+FFFD, a CR turned LF). Character data accumulates in the builder and is flushed as one
+// text token before any other token starts.
+import { getU8, setU8, getI32, setI32, getI64 } from './mem.zena';
+import {
+  CLASS, C_WS, C_UPPER, C_ALPHA, C_DIGIT, C_HEX, C_TAG_STOP, C_ATTR_STOP, C_UNQ_STOP, C1_TABLE,
+  SCAN_DATA, SCAN_RAW, SCAN_PLAIN, SCAN_DQ, SCAN_SQ, SCAN_COMMENT, SCAN_BOGUS, SCAN_CDATA, SCAN_PI,
+  SCAN_DOCTYPE_DQ, SCAN_DOCTYPE_SQ,
+} from './chartable.zena';
+import {
+  T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
+  T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
+} from './layout.zena';
+import {
+  scan, scanInputErrors, err, errFinish, regPush, regBase, regClear, layout, inBase, R_ATTR, ATTR_SIZE,
+  S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT, S_STOP,
+} from './token.zena';
+import { atomAt } from './atoms.zena';
+import { nameIntern, nameRec, NR_TAG } from './names.zena';
+import { entMatch, entCp1, entCp2 } from './entities.zena';
+import {
+  E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, E_ABRUPT_DOCTYPE_PUBLIC_IDENTIFIER, E_ABRUPT_DOCTYPE_SYSTEM_IDENTIFIER,
+  E_ABSENCE_OF_DIGITS_IN_NUMERIC_CHARACTER_REFERENCE, E_CDATA_IN_HTML_CONTENT,
+  E_CHARACTER_REFERENCE_OUTSIDE_UNICODE_RANGE, E_CONTROL_CHARACTER_REFERENCE,
+  E_DISALLOWED_PROCESSING_INSTRUCTION_TARGET, E_DUPLICATE_ATTRIBUTE, E_END_TAG_WITH_ATTRIBUTES,
+  E_END_TAG_WITH_TRAILING_SOLIDUS, E_EOF_BEFORE_TAG_NAME, E_EOF_IN_CDATA, E_EOF_IN_COMMENT, E_EOF_IN_DOCTYPE,
+  E_EOF_IN_PROCESSING_INSTRUCTION, E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, E_EOF_IN_TAG,
+  E_INCORRECTLY_CLOSED_COMMENT, E_INCORRECTLY_OPENED_COMMENT, E_INVALID_CHARACTER_SEQUENCE_AFTER_DOCTYPE_NAME,
+  E_INVALID_FIRST_CHARACTER_OF_PROCESSING_INSTRUCTION_TARGET, E_INVALID_FIRST_CHARACTER_OF_TAG_NAME,
+  E_INVALID_PROCESSING_INSTRUCTION_TARGET, E_MISSING_ATTRIBUTE_VALUE, E_MISSING_DOCTYPE_NAME,
+  E_MISSING_DOCTYPE_PUBLIC_IDENTIFIER, E_MISSING_DOCTYPE_SYSTEM_IDENTIFIER, E_MISSING_END_TAG_NAME,
+  E_MISSING_QUOTE_BEFORE_DOCTYPE_PUBLIC_IDENTIFIER, E_MISSING_QUOTE_BEFORE_DOCTYPE_SYSTEM_IDENTIFIER,
+  E_MISSING_SEMICOLON_AFTER_CHARACTER_REFERENCE, E_MISSING_WHITESPACE_AFTER_DOCTYPE_PUBLIC_KEYWORD,
+  E_MISSING_WHITESPACE_AFTER_DOCTYPE_SYSTEM_KEYWORD, E_MISSING_WHITESPACE_BEFORE_DOCTYPE_NAME,
+  E_MISSING_WHITESPACE_BETWEEN_ATTRIBUTES, E_MISSING_WHITESPACE_BETWEEN_DOCTYPE_PUBLIC_AND_SYSTEM_IDENTIFIERS,
+  E_NESTED_COMMENT, E_NONCHARACTER_CHARACTER_REFERENCE, E_NULL_CHARACTER_REFERENCE,
+  E_SURROGATE_CHARACTER_REFERENCE, E_UNEXPECTED_CHARACTER_AFTER_DOCTYPE_SYSTEM_IDENTIFIER,
+  E_UNEXPECTED_CHARACTER_IN_ATTRIBUTE_NAME, E_UNEXPECTED_CHARACTER_IN_UNQUOTED_ATTRIBUTE_VALUE,
+  E_UNEXPECTED_EQUALS_SIGN_BEFORE_ATTRIBUTE_NAME, E_UNEXPECTED_NULL_CHARACTER, E_UNEXPECTED_SOLIDUS_IN_TAG,
+  E_UNKNOWN_NAMED_CHARACTER_REFERENCE,
+} from './errors.zena';
+import {
+  onBegin, onText, onStartTag, onEndTag, onComment, onDoctype, onProcessingInstruction, onEOF, cdataAllowed,
+} from './hooks.zena';
+
+@external("rt", "rt_move")
+declare function memMove(dst: i32, src: i32, len: i32): void;
+
+@external("rt", "rt_copy")
+declare function copy(dst: i32, src: i32, len: i32): void;
+
+let LF: i32 = 10;
+let CR: i32 = 13;
+let BANG: i32 = 33;
+let DQ: i32 = 34;
+let HASH: i32 = 35;
+let AMP: i32 = 38;
+let SQ: i32 = 39;
+let DASH: i32 = 45;
+let SLASH: i32 = 47;
+let SEMI: i32 = 59;
+let LT: i32 = 60;
+let EQ: i32 = 61;
+let GT: i32 = 62;
+let QM: i32 = 63;
+let RSQB: i32 = 93;
+let LOWLINE: i32 = 95;
+let REPLACEMENT: i32 = 0xfffd;
+
+// The script states the end-tag check returns to, beyond the S_ states a sink can name.
+let S_SCRIPT_ESCAPED: i32 = 6;
+
+// Character reference return states.
+let R_DATA: i32 = 0;
+let R_RCDATA: i32 = 1;
+let R_ATTR_UNQ: i32 = 2;
+// A quoted attribute value's return state is its quote character (DQ or SQ), both above R_ATTR_UNQ.
+
+var base: i32 = 0;
+var end: i32 = 0;
+var ret: i32 = 0;
+// The builder: start address, length, and whether it lives in the arena; top is the arena's next free byte.
+var bs: i32 = 0;
+var bl: i32 = 0;
+var ba: i32 = 0;
+var top: i32 = 0;
+// The current tag: end tag or not, and the open attribute's record as its offset in R_ATTR + 1 (0 while a duplicate is
+// being dropped). An offset, not an address: an error recorded inside the value grows R_ERR, which moves R_ATTR.
+var endTag: i32 = 0;
+var attr: i32 = 0;
+// The last start tag's name, for the appropriate end tag check; lastLen < 0 before any start tag.
+var lastOff: i32 = 0;
+var lastLen: i32 = -1;
+var lastAtom: i32 = 0;
+
+function cls(c: i32): i32 {
+  return getU8(CLASS + c);
+}
+
+function isWS(c: i32): boolean {
+  return (getU8(CLASS + c) & C_WS) != 0;
+}
+
+function isAlpha(c: i32): boolean {
+  return (getU8(CLASS + c) & C_ALPHA) != 0;
+}
+
+function isAlnum(c: i32): boolean {
+  return (getU8(CLASS + c) & (C_ALPHA | C_DIGIT)) != 0;
+}
+
+// The 8 bytes at p, ASCII-lowercased where they are letters. Other bytes may change too, which is fine for comparing
+// against letters, digits and '-' only.
+function lower8(p: i32): i64 {
+  return getI64(p) | 0x2020202020202020;
+}
+
+// lower8 of the first n (under 8) bytes at p.
+function lower64(p: i32, n: i32): i64 {
+  return lower8(p) & (((1 as i64) << ((n * 8) as i64)) - (1 as i64));
+}
+
+function bBegin(): void {
+  bl = 0;
+  ba = 0;
+}
+
+function spill(): void {
+  copy(top, bs, bl);
+  bs = top;
+  top = top + bl;
+  ba = 1;
+}
+
+function bRun(p: i32, n: i32): void {
+  if (n <= 0) return;
+  if (ba == 0) {
+    if (bl == 0) {
+      bs = p;
+      bl = n;
+      return;
+    }
+    if (bs + bl == p) {
+      bl = bl + n;
+      return;
+    }
+    spill();
+  }
+  copy(top, p, n);
+  top = top + n;
+  bl = bl + n;
+}
+
+function bByte(c: i32): void {
+  if (ba == 0) spill();
+  setU8(top, c);
+  top = top + 1;
+  bl = bl + 1;
+}
+
+function bChar(c: i32): void {
+  if (c < 0x80) {
+    bByte(c);
+  } else if (c < 0x800) {
+    bByte(0xc0 | (c >> 6));
+    bByte(0x80 | (c & 63));
+  } else if (c < 0x10000) {
+    bByte(0xe0 | (c >> 12));
+    bByte(0x80 | ((c >> 6) & 63));
+    bByte(0x80 | (c & 63));
+  } else {
+    bByte(0xf0 | (c >> 18));
+    bByte(0x80 | ((c >> 12) & 63));
+    bByte(0x80 | ((c >> 6) & 63));
+    bByte(0x80 | (c & 63));
+  }
+}
+
+// A CR at q becomes LF (a CRLF pair keeps its LF, which the next run picks up); returns where to go on.
+function cr(q: i32): i32 {
+  if (getU8(q + 1) != LF) bByte(LF);
+  return q + 1;
+}
+
+function nul(q: i32): void {
+  err(E_UNEXPECTED_NULL_CHARACTER, q);
+  bChar(REPLACEMENT);
+}
+
+function error(code: i32, p: i32): void {
+  err(code, p);
+}
+
+function flushText(): void {
+  if (bl > 0) onText(bs - base, bl);
+  bBegin();
+}
+
+function skipWS(p: i32): i32 {
+  var q = p;
+  while (isWS(getU8(q))) q = q + 1;
+  return q;
+}
+
+// The end of the arena's used bytes: every string a sink saw lies in [inBase, arenaEnd()).
+export function arenaEnd(): i32 {
+  return top;
+}
+
+// Runs the tokenizer over len bytes of input at inBase, starting in state, until EOF. The last start tag (for the
+// appropriate end tag check) starts as the lastLen bytes at last, or none when lastLen < 0. Returns 0 at EOF, 1 when
+// a tag hook returned S_STOP.
+export function tokenize(len: i32, state: i32, last: i32, lastLength: i32): i32 {
+  base = inBase;
+  end = base + len;
+  // layout zeroes the 16 bytes from end. A test for a nonzero byte or a byte class therefore fails at EOF with no
+  // bounds check of its own, and an 8-byte load from any position up to end stays inside those bytes.
+  top = layout(len);
+  scanInputErrors(len);
+  lastLen = lastLength;
+  lastAtom = 0;
+  if (lastLen > 0) {
+    memMove(top, last, lastLen);
+    lastOff = top - base;
+    top = top + lastLen;
+    lastAtom = atomAt(base + lastOff, lastLen);
+  }
+  // An empty string keeps the builder's last start as its offset, so this makes the log a function of the input
+  // alone rather than of the previous parse too.
+  bs = base;
+  bBegin();
+  onBegin();
+  tail return resume(state, base);
+}
+
+function resume(state: i32, p: i32): i32 {
+  if (state == S_DATA) tail return sData(p);
+  if (state == S_STOP) return 1;
+  if (state == S_RCDATA) tail return sRcdata(p);
+  if (state == S_RAWTEXT) tail return sRawtext(p);
+  if (state == S_SCRIPT) tail return sScript(p);
+  if (state == S_PLAINTEXT) tail return sPlaintext(p);
+  tail return sCdata(p);
+}
+
+// EOF inside a token that is never emitted: whatever the builder holds is dropped.
+function abandon(code: i32, p: i32): i32 {
+  error(code, p);
+  bBegin();
+  tail return eof(p);
+}
+
+function eof(p: i32): i32 {
+  flushText();
+  onEOF();
+  errFinish();
+  return 0;
+}
+
+function sData(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_DATA);
+    bRun(s, q - s);
+    if (q >= end) tail return eof(q);
+    let c = getU8(q);
+    if (c == LT) tail return sTagOpen(q + 1);
+    if (c == AMP) {
+      ret = R_DATA;
+      tail return sCharRef(q + 1);
+    }
+    if (c == CR) {
+      s = cr(q);
+    } else {
+      error(E_UNEXPECTED_NULL_CHARACTER, q);
+      bRun(q, 1);
+      s = q + 1;
+    }
+  }
+}
+
+function sRcdata(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_DATA);
+    bRun(s, q - s);
+    if (q >= end) tail return eof(q);
+    let c = getU8(q);
+    if (c == LT) {
+      if (getU8(q + 1) == SLASH) tail return sTextEndTag(q + 2, S_RCDATA);
+      bRun(q, 1);
+      s = q + 1;
+    } else if (c == AMP) {
+      ret = R_RCDATA;
+      tail return sCharRef(q + 1);
+    } else if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function sRawtext(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_RAW);
+    bRun(s, q - s);
+    if (q >= end) tail return eof(q);
+    let c = getU8(q);
+    if (c == LT) {
+      if (getU8(q + 1) == SLASH) tail return sTextEndTag(q + 2, S_RAWTEXT);
+      bRun(q, 1);
+      s = q + 1;
+    } else if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function sScript(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_RAW);
+    bRun(s, q - s);
+    if (q >= end) tail return eof(q);
+    let c = getU8(q);
+    if (c == LT) {
+      if (getU8(q + 1) == SLASH) tail return sTextEndTag(q + 2, S_SCRIPT);
+      // "<!--" starts the escaped state, which takes the dashes; "<!" and "<!-" alone are text.
+      if (getI32(q) == 0x2d2d213c) {
+        bRun(q, 2);
+        tail return sScriptEscaped(q + 2);
+      }
+      bRun(q, 1);
+      s = q + 1;
+    } else if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function sPlaintext(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_PLAIN);
+    bRun(s, q - s);
+    if (q >= end) tail return eof(q);
+    if (getU8(q) == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function resumeText(state: i32, p: i32): i32 {
+  if (state == S_RCDATA) tail return sRcdata(p);
+  if (state == S_RAWTEXT) tail return sRawtext(p);
+  if (state == S_SCRIPT) tail return sScript(p);
+  tail return sScriptEscaped(p);
+}
+
+// The RCDATA, RAWTEXT, script data and script data escaped end tag open and end tag name states, p just after
+// "</". The name's letters are the temporary buffer; an appropriate end tag takes the last start tag's name.
+function sTextEndTag(p: i32, state: i32): i32 {
+  var q = p;
+  while (isAlpha(getU8(q))) q = q + 1;
+  let n = q - p;
+  if (n > 0 && n == lastLen) {
+    let c = getU8(q);
+    if (isWS(c) || c == SLASH || c == GT) {
+      var i = 0;
+      while (i < n && (getU8(p + i) | 32) == getU8(base + lastOff + i)) i = i + 1;
+      if (i == n) {
+        tagBegin(1);
+        setI32(T_NAME_OFF, lastOff);
+        setI32(T_NAME_LEN, lastLen);
+        setI32(T_ATOM, lastAtom);
+        if (c == GT) tail return emitTag(q + 1);
+        if (c == SLASH) tail return sSelfClosing(q + 1);
+        tail return sBeforeAttrName(q + 1);
+      }
+    }
+  }
+  bRun(p - 2, n + 2);
+  tail return resumeText(state, q);
+}
+
+// The script data escaped, escaped dash and escaped dash dash states: only a '>' after two or more dashes tells the
+// dash states from the escaped state, so a run of dashes is consumed here.
+function sScriptEscaped(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_COMMENT);
+    bRun(s, q - s);
+    if (q >= end) {
+      error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, q);
+      tail return eof(q);
+    }
+    let c = getU8(q);
+    if (c == LT) tail return sScriptEscapedLt(q + 1);
+    if (c == DASH) {
+      s = dashes(q);
+      if (s < 0) tail return sScript(-s);
+    } else if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+// Appends the run of dashes at q and returns the position after it, or, when the run is "--" or longer and a '>'
+// follows, appends that too and returns minus the position after it.
+function dashes(q: i32): i32 {
+  var r = q + 1;
+  while (getU8(r) == DASH) r = r + 1;
+  if (r - q >= 2 && getU8(r) == GT) {
+    bRun(q, r + 1 - q);
+    return -1 - r;
+  }
+  bRun(q, r - q);
+  return r;
+}
+
+function sScriptEscapedLt(p: i32): i32 {
+  let c = getU8(p);
+  if (c == SLASH) tail return sTextEndTag(p + 1, S_SCRIPT_ESCAPED);
+  if (isAlpha(c)) {
+    bRun(p - 1, 1);
+    tail return sScriptDoubleEscape(p, 0);
+  }
+  bRun(p - 1, 1);
+  tail return sScriptEscaped(p);
+}
+
+// The script data double escape start (fromDouble 0) and end (1) states: letters accumulate (and are emitted) until
+// a delimiter decides whether the buffer said "script", which flips the state. The state gone on to appends the
+// delimiter, which is ordinary text to both.
+function sScriptDoubleEscape(p: i32, fromDouble: i32): i32 {
+  var q = p;
+  while (isAlpha(getU8(q))) q = q + 1;
+  bRun(p, q - p);
+  let c = getU8(q);
+  var double = fromDouble == 1;
+  if ((isWS(c) || c == SLASH || c == GT) && q - p == 6 && lower64(p, 6) == 0x747069726373) double = !double;
+  if (double) tail return sScriptDoubleEscaped(q);
+  tail return sScriptEscaped(q);
+}
+
+function sScriptDoubleEscaped(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_COMMENT);
+    bRun(s, q - s);
+    if (q >= end) {
+      error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, q);
+      tail return eof(q);
+    }
+    let c = getU8(q);
+    if (c == LT) {
+      bRun(q, 1);
+      tail return sScriptDoubleEscapedLt(q + 1);
+    }
+    if (c == DASH) {
+      s = dashes(q);
+      if (s < 0) tail return sScript(-s);
+    } else if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function sScriptDoubleEscapedLt(p: i32): i32 {
+  if (getU8(p) == SLASH) {
+    bRun(p, 1);
+    tail return sScriptDoubleEscape(p + 1, 1);
+  }
+  tail return sScriptDoubleEscaped(p);
+}
+
+function tagBegin(isEnd: i32): void {
+  flushText();
+  endTag = isEnd;
+  setI32(T_SELF_CLOSING, 0);
+  setI32(T_ATTR_COUNT, 0);
+  regClear(R_ATTR);
+}
+
+function sTagOpen(p: i32): i32 {
+  if (p >= end) {
+    error(E_EOF_BEFORE_TAG_NAME, p);
+    bRun(p - 1, 1);
+    tail return eof(p);
+  }
+  let c = getU8(p);
+  if (isAlpha(c)) {
+    tagBegin(0);
+    tail return sTagName(p);
+  }
+  if (c == SLASH) tail return sEndTagOpen(p + 1);
+  if (c == BANG) tail return sMarkupDeclarationOpen(p + 1);
+  if (c == QM) {
+    flushText();
+    tail return sPiOpen(p + 1);
+  }
+  error(E_INVALID_FIRST_CHARACTER_OF_TAG_NAME, p);
+  bRun(p - 1, 1);
+  tail return sData(p);
+}
+
+function sEndTagOpen(p: i32): i32 {
+  if (p >= end) {
+    error(E_EOF_BEFORE_TAG_NAME, p);
+    bRun(p - 2, 2);
+    tail return eof(p);
+  }
+  let c = getU8(p);
+  if (isAlpha(c)) {
+    tagBegin(1);
+    tail return sTagName(p);
+  }
+  if (c == GT) {
+    error(E_MISSING_END_TAG_NAME, p);
+    tail return sData(p + 1);
+  }
+  error(E_INVALID_FIRST_CHARACTER_OF_TAG_NAME, p);
+  flushText();
+  tail return sBogusComment(p);
+}
+
+// Appends the name run at p to the builder, lowercasing it and replacing NULs, until a byte of class stop (always
+// including C_UPPER and NUL). Returns the stopping position.
+function nameRun(p: i32, stop: i32): i32 {
+  var s = p;
+  while (true) {
+    var q = s;
+    while ((cls(getU8(q)) & stop) == 0) q = q + 1;
+    bRun(s, q - s);
+    if (q >= end) return q;
+    let c = getU8(q);
+    if ((cls(c) & C_UPPER) != 0) {
+      bByte(c | 32);
+    } else if (c == 0) {
+      nul(q);
+    } else {
+      return q;
+    }
+    s = q + 1;
+  }
+}
+
+function sTagName(p: i32): i32 {
+  let q = nameRun(p, C_TAG_STOP);
+  if (q >= end) {
+    tail return abandon(E_EOF_IN_TAG, q);
+  }
+  setI32(T_NAME_OFF, bs - base);
+  setI32(T_NAME_LEN, bl);
+  setI32(T_ATOM, atomAt(bs, bl));
+  bBegin();
+  let c = getU8(q);
+  if (c == GT) tail return emitTag(q + 1);
+  if (c == SLASH) tail return sSelfClosing(q + 1);
+  tail return sBeforeAttrName(q + 1);
+}
+
+function sBeforeAttrName(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) {
+    tail return abandon(E_EOF_IN_TAG, q);
+  }
+  let c = getU8(q);
+  if (c == SLASH) tail return sSelfClosing(q + 1);
+  if (c == GT) tail return emitTag(q + 1);
+  bBegin();
+  if (c == EQ) {
+    error(E_UNEXPECTED_EQUALS_SIGN_BEFORE_ATTRIBUTE_NAME, q);
+    bRun(q, 1);
+    tail return sAttrName(q + 1);
+  }
+  tail return sAttrName(q);
+}
+
+function sAttrName(p: i32): i32 {
+  var q = nameRun(p, C_ATTR_STOP);
+  while (true) {
+    let c = getU8(q);
+    if (c != DQ && c != SQ && c != LT) break;
+    error(E_UNEXPECTED_CHARACTER_IN_ATTRIBUTE_NAME, q);
+    bRun(q, 1);
+    q = nameRun(q + 1, C_ATTR_STOP);
+  }
+  attrNameDone(q);
+  if (getU8(q) == EQ) tail return sBeforeAttrValue(q + 1);
+  tail return sAfterAttrName(q);
+}
+
+// Past this many attributes, a tag finds duplicates through the names table instead of comparing every pair.
+let ATTR_SCAN_MAX: i32 = 8;
+// Marks the names of the current tag's attributes in the names table.
+var attrStamp: i32 = 0;
+
+// Leaving the attribute name state: a name already on the tag is a duplicate, whose value is then dropped.
+function attrNameDone(q: i32): void {
+  let atom = atomAt(bs, bl);
+  let n = getI32(T_ATTR_COUNT);
+  var a = regBase(R_ATTR);
+  var i = 0;
+  var dup = false;
+  if (n < ATTR_SCAN_MAX) {
+    while (i < n && !dup) {
+      dup = getI32(a) == atom && (atom != 0 || sameBytes(a));
+      a = a + ATTR_SIZE;
+      i = i + 1;
+    }
+  } else {
+    dup = duplicateName(n);
+  }
+  if (dup) {
+    error(E_DUPLICATE_ATTRIBUTE, q);
+    attr = 0;
+    bBegin();
+    return;
+  }
+  let rec = regPush(R_ATTR, ATTR_SIZE);
+  attr = rec - regBase(R_ATTR) + 1;
+  setI32(T_ATTR_COUNT, n + 1);
+  setI32(rec, atom);
+  setI32(rec + 4, bs - base);
+  setI32(rec + 8, bl);
+  setI32(rec + 12, 0);
+  setI32(rec + 16, 0);
+  bBegin();
+}
+
+// Whether the builder's name is among the n attributes already on the tag, n >= ATTR_SCAN_MAX.
+function duplicateName(n: i32): boolean {
+  if (n == ATTR_SCAN_MAX) {
+    attrStamp = attrStamp + 1;
+    var i = 0;
+    while (i < n) {
+      let a = regBase(R_ATTR) + i * ATTR_SIZE;
+      setI32(nameRec(nameIntern(getI32(a + 4), getI32(a + 8))) + NR_TAG, attrStamp);
+      i = i + 1;
+    }
+  }
+  let r = nameRec(nameIntern(bs - base, bl));
+  if (getI32(r + NR_TAG) == attrStamp) return true;
+  setI32(r + NR_TAG, attrStamp);
+  return false;
+}
+
+// Whether the attribute record at a has the builder's bytes as its name.
+function sameBytes(a: i32): boolean {
+  if (getI32(a + 8) != bl) return false;
+  let o = base + getI32(a + 4);
+  var i = 0;
+  while (i < bl && getU8(o + i) == getU8(bs + i)) i = i + 1;
+  return i == bl;
+}
+
+function attrValueDone(): void {
+  if (attr != 0) {
+    let a = regBase(R_ATTR) + attr - 1;
+    setI32(a + 12, bs - base);
+    setI32(a + 16, bl);
+  }
+  bBegin();
+}
+
+function sAfterAttrName(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) {
+    tail return abandon(E_EOF_IN_TAG, q);
+  }
+  let c = getU8(q);
+  if (c == SLASH) tail return sSelfClosing(q + 1);
+  if (c == EQ) tail return sBeforeAttrValue(q + 1);
+  if (c == GT) tail return emitTag(q + 1);
+  bBegin();
+  tail return sAttrName(q);
+}
+
+function sBeforeAttrValue(p: i32): i32 {
+  let q = skipWS(p);
+  bBegin();
+  let c = getU8(q);
+  if (c == DQ || c == SQ) tail return sAttrValueQuoted(q + 1, c);
+  if (c == GT) {
+    error(E_MISSING_ATTRIBUTE_VALUE, q);
+    tail return emitTag(q + 1);
+  }
+  tail return sAttrValueUnquoted(q);
+}
+
+// The attribute value (double-quoted) and (single-quoted) states; p follows the quote.
+function sAttrValueQuoted(p: i32, quote: i32): i32 {
+  var table = SCAN_DQ;
+  if (quote == SQ) table = SCAN_SQ;
+  var s = p;
+  while (true) {
+    let q = scan(s, end, table);
+    bRun(s, q - s);
+    if (q >= end) {
+      tail return abandon(E_EOF_IN_TAG, q);
+    }
+    let c = getU8(q);
+    if (c == quote) {
+      attrValueDone();
+      tail return sAfterAttrValueQuoted(q + 1);
+    }
+    if (c == AMP) {
+      ret = quote;
+      tail return sCharRef(q + 1);
+    }
+    if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+function sAttrValueUnquoted(p: i32): i32 {
+  var s = p;
+  while (true) {
+    var q = s;
+    while ((cls(getU8(q)) & C_UNQ_STOP) == 0) q = q + 1;
+    bRun(s, q - s);
+    if (q >= end) {
+      tail return abandon(E_EOF_IN_TAG, q);
+    }
+    let c = getU8(q);
+    if (isWS(c)) {
+      attrValueDone();
+      tail return sBeforeAttrName(q + 1);
+    }
+    if (c == GT) {
+      attrValueDone();
+      tail return emitTag(q + 1);
+    }
+    if (c == AMP) {
+      ret = R_ATTR_UNQ;
+      tail return sCharRef(q + 1);
+    }
+    if (c == 0) {
+      nul(q);
+    } else {
+      error(E_UNEXPECTED_CHARACTER_IN_UNQUOTED_ATTRIBUTE_VALUE, q);
+      bRun(q, 1);
+    }
+    s = q + 1;
+  }
+}
+
+function sAfterAttrValueQuoted(p: i32): i32 {
+  if (p >= end) {
+    tail return abandon(E_EOF_IN_TAG, p);
+  }
+  let c = getU8(p);
+  if (isWS(c)) tail return sBeforeAttrName(p + 1);
+  if (c == SLASH) tail return sSelfClosing(p + 1);
+  if (c == GT) tail return emitTag(p + 1);
+  error(E_MISSING_WHITESPACE_BETWEEN_ATTRIBUTES, p);
+  tail return sBeforeAttrName(p);
+}
+
+function sSelfClosing(p: i32): i32 {
+  if (p >= end) {
+    tail return abandon(E_EOF_IN_TAG, p);
+  }
+  if (getU8(p) == GT) {
+    setI32(T_SELF_CLOSING, 1);
+    tail return emitTag(p + 1);
+  }
+  error(E_UNEXPECTED_SOLIDUS_IN_TAG, p);
+  tail return sBeforeAttrName(p);
+}
+
+// Emits the current tag; p is just past its '>'. The sink names the state to go on in.
+function emitTag(p: i32): i32 {
+  var state = S_DATA;
+  if (endTag == 0) {
+    lastOff = getI32(T_NAME_OFF);
+    lastLen = getI32(T_NAME_LEN);
+    lastAtom = getI32(T_ATOM);
+    state = onStartTag();
+  } else {
+    if (getI32(T_ATTR_COUNT) != 0) error(E_END_TAG_WITH_ATTRIBUTES, p - 1);
+    if (getI32(T_SELF_CLOSING) != 0) error(E_END_TAG_WITH_TRAILING_SOLIDUS, p - 1);
+    state = onEndTag();
+  }
+  bBegin();
+  tail return resume(state, p);
+}
+
+function retTo(p: i32): i32 {
+  if (ret == R_DATA) tail return sData(p);
+  if (ret == R_RCDATA) tail return sRcdata(p);
+  if (ret == R_ATTR_UNQ) tail return sAttrValueUnquoted(p);
+  tail return sAttrValueQuoted(p, ret);
+}
+
+// p is just past the '&'.
+function sCharRef(p: i32): i32 {
+  let c = getU8(p);
+  if (isAlnum(c)) tail return sNamedRef(p);
+  if (c == HASH) tail return sNumericRef(p + 1);
+  bRun(p - 1, 1);
+  tail return retTo(p);
+}
+
+function sNamedRef(p: i32): i32 {
+  let n = entMatch(p, end);
+  if (n > 0) {
+    let q = p + n;
+    if (getU8(q - 1) != SEMI) {
+      if (ret >= R_ATTR_UNQ) {
+        let c = getU8(q);
+        if (c == EQ || isAlnum(c)) {
+          bRun(p - 1, n + 1);
+          tail return retTo(q);
+        }
+      }
+      error(E_MISSING_SEMICOLON_AFTER_CHARACTER_REFERENCE, q);
+    }
+    bChar(entCp1);
+    if (entCp2 != 0) bChar(entCp2);
+    tail return retTo(q);
+  }
+  // The ambiguous ampersand state.
+  var q = p;
+  while (isAlnum(getU8(q))) q = q + 1;
+  bRun(p - 1, q - p + 1);
+  if (getU8(q) == SEMI) error(E_UNKNOWN_NAMED_CHARACTER_REFERENCE, q);
+  tail return retTo(q);
+}
+
+// p is just past the "&#".
+function sNumericRef(p: i32): i32 {
+  var q = p;
+  var radix = 10;
+  var digit = C_DIGIT;
+  if ((getU8(q) | 32) == 120) {
+    radix = 16;
+    digit = C_HEX;
+    q = q + 1;
+  }
+  let digits = q;
+  var v = 0;
+  while ((cls(getU8(q)) & digit) != 0) {
+    let c = getU8(q);
+    var d = c - 48;
+    if (c > 57) d = (c | 32) - 87;
+    v = v * radix + d;
+    if (v > 0x10ffff) v = 0x110000;
+    q = q + 1;
+  }
+  if (q == digits) {
+    error(E_ABSENCE_OF_DIGITS_IN_NUMERIC_CHARACTER_REFERENCE, q);
+    bRun(p - 2, q - p + 2);
+    tail return retTo(q);
+  }
+  if (getU8(q) == SEMI) {
+    q = q + 1;
+  } else {
+    error(E_MISSING_SEMICOLON_AFTER_CHARACTER_REFERENCE, q);
+  }
+  // The numeric character reference end state.
+  if (v == 0) {
+    error(E_NULL_CHARACTER_REFERENCE, q);
+    v = REPLACEMENT;
+  } else if (v > 0x10ffff) {
+    error(E_CHARACTER_REFERENCE_OUTSIDE_UNICODE_RANGE, q);
+    v = REPLACEMENT;
+  } else if (v >= 0xd800 && v <= 0xdfff) {
+    error(E_SURROGATE_CHARACTER_REFERENCE, q);
+    v = REPLACEMENT;
+  } else if ((v >= 0xfdd0 && v <= 0xfdef) || (v & 0xfffe) == 0xfffe) {
+    error(E_NONCHARACTER_CHARACTER_REFERENCE, q);
+  } else if (v == CR || ((v < 32 || (v >= 0x7f && v <= 0x9f)) && v != 9 && v != LF && v != 12)) {
+    error(E_CONTROL_CHARACTER_REFERENCE, q);
+    if (v >= 0x80) {
+      let r = getI32(C1_TABLE + (v - 0x80) * 2) & 0xffff;
+      if (r != 0) v = r;
+    }
+  }
+  bChar(v);
+  tail return retTo(q);
+}
+
+function sMarkupDeclarationOpen(p: i32): i32 {
+  if (getU8(p) == DASH && getU8(p + 1) == DASH) {
+    flushText();
+    tail return sCommentStart(p + 2);
+  }
+  if (lower64(p, 7) == 0x65707974636f64) {
+    flushText();
+    tail return sDoctype(p + 7);
+  }
+  if ((getI64(p) & 0xffffffffffffff) == 0x5b41544144435b) {
+    if (cdataAllowed() != 0) tail return sCdata(p + 7);
+    error(E_CDATA_IN_HTML_CONTENT, p + 6);
+    flushText();
+    bRun(p, 7);
+    tail return sBogusComment(p + 7);
+  }
+  error(E_INCORRECTLY_OPENED_COMMENT, p);
+  flushText();
+  tail return sBogusComment(p);
+}
+
+function emitComment(): void {
+  setI32(T_DATA_OFF, bs - base);
+  setI32(T_DATA_LEN, bl);
+  onComment();
+  bBegin();
+}
+
+function commentEof(p: i32): i32 {
+  error(E_EOF_IN_COMMENT, p);
+  emitComment();
+  tail return eof(p);
+}
+
+function sBogusComment(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_BOGUS);
+    bRun(s, q - s);
+    if (q >= end) {
+      emitComment();
+      tail return eof(q);
+    }
+    let c = getU8(q);
+    if (c == GT) {
+      emitComment();
+      tail return sData(q + 1);
+    }
+    if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+// The comment start and comment start dash states: a '>' here or after one dash closes the comment abruptly, and
+// otherwise the dash is the comment end dash state's.
+function sCommentStart(p: i32): i32 {
+  let c = getU8(p);
+  var g = p;
+  if (c == DASH) g = p + 1;
+  if (getU8(g) == GT) {
+    error(E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, g);
+    emitComment();
+    tail return sData(g + 1);
+  }
+  if (c == DASH) tail return sCommentEndDash(g);
+  tail return sComment(p);
+}
+
+function sComment(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_COMMENT);
+    bRun(s, q - s);
+    if (q >= end) tail return commentEof(q);
+    let c = getU8(q);
+    if (c == LT) {
+      bRun(q, 1);
+      tail return sCommentLt(q + 1);
+    }
+    if (c == DASH) tail return sCommentEndDash(q + 1);
+    if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+// The comment less-than sign states: '<' and '!' are appended; "<!--" inside a comment is a nested-comment error.
+function sCommentLt(p: i32): i32 {
+  var q = p;
+  while (getU8(q) == LT) q = q + 1;
+  bRun(p, q - p);
+  if (getU8(q) == BANG) {
+    bRun(q, 1);
+    q = q + 1;
+    // "<!--" not followed by '>' or EOF; the comment state takes the dashes from here.
+    if (getU8(q) == DASH && getU8(q + 1) == DASH && q + 2 < end && getU8(q + 2) != GT) error(E_NESTED_COMMENT, q + 2);
+  }
+  tail return sComment(q);
+}
+
+function sCommentEndDash(p: i32): i32 {
+  if (p >= end) tail return commentEof(p);
+  if (getU8(p) == DASH) tail return sCommentEnd(p + 1);
+  bRun(p - 1, 1);
+  tail return sComment(p);
+}
+
+// p follows the "--" that may end the comment.
+function sCommentEnd(p: i32): i32 {
+  var q = p;
+  while (getU8(q) == DASH) q = q + 1;
+  bRun(p - 2, q - p);
+  if (q >= end) tail return commentEof(q);
+  let c = getU8(q);
+  if (c == GT) {
+    emitComment();
+    tail return sData(q + 1);
+  }
+  if (c == BANG) {
+    let r = q + 1;
+    if (r >= end) tail return commentEof(r);
+    let d = getU8(r);
+    if (d == GT) {
+      error(E_INCORRECTLY_CLOSED_COMMENT, r);
+      emitComment();
+      tail return sData(r + 1);
+    }
+    bRun(q - 2, 3);
+    tail return sComment(r);
+  }
+  bRun(q - 2, 2);
+  tail return sComment(q);
+}
+
+function sCdata(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_CDATA);
+    bRun(s, q - s);
+    if (q >= end) {
+      error(E_EOF_IN_CDATA, q);
+      tail return eof(q);
+    }
+    if (getU8(q) == CR) {
+      s = cr(q);
+    } else {
+      var r = q + 1;
+      while (getU8(r) == RSQB) r = r + 1;
+      if (r - q >= 2 && getU8(r) == GT) {
+        bRun(q, r - q - 2);
+        tail return sData(r + 1);
+      }
+      bRun(q, r - q);
+      s = r;
+    }
+  }
+}
+
+// p follows "<?".
+function sPiOpen(p: i32): i32 {
+  if (p >= end) {
+    tail return abandon(E_EOF_IN_PROCESSING_INSTRUCTION, p);
+  }
+  let c = getU8(p);
+  if (isAlpha(c) || c == LOWLINE) tail return sPiTarget(p);
+  error(E_INVALID_FIRST_CHARACTER_OF_PROCESSING_INSTRUCTION_TARGET, p);
+  bRun(p - 1, 1);
+  tail return sBogusComment(p);
+}
+
+function sPiTarget(p: i32): i32 {
+  var q = p;
+  while (true) {
+    let c = getU8(q);
+    if (!isAlnum(c) && c != DASH && c != LOWLINE) break;
+    q = q + 1;
+  }
+  if (q >= end) {
+    tail return abandon(E_EOF_IN_PROCESSING_INSTRUCTION, q);
+  }
+  let c = getU8(q);
+  let n = q - p;
+  if (isWS(c) || c == QM || c == GT) {
+    if ((n == 3 && lower64(p, 3) == 0x6c6d78) || (n == 14 && lower8(p) == 0x6c7974732d6c6d78 && lower64(p + 8, 6) == 0x746565687365)) {
+      error(E_DISALLOWED_PROCESSING_INSTRUCTION_TARGET, q);
+      bRun(p - 1, n + 1);
+      tail return sBogusComment(q);
+    }
+    setI32(T_TARGET_OFF, p - base);
+    setI32(T_TARGET_LEN, n);
+    tail return sPiData(skipWS(q));
+  }
+  error(E_INVALID_PROCESSING_INSTRUCTION_TARGET, q);
+  bRun(p - 1, n + 1);
+  tail return sBogusComment(q);
+}
+
+function sPiData(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_PI);
+    bRun(s, q - s);
+    if (q >= end) {
+      tail return abandon(E_EOF_IN_PROCESSING_INSTRUCTION, q);
+    }
+    let c = getU8(q);
+    if (c == GT) {
+      setI32(T_DATA_OFF, bs - base);
+      setI32(T_DATA_LEN, bl);
+      onProcessingInstruction();
+      bBegin();
+      tail return sData(q + 1);
+    }
+    if (c == CR) {
+      s = cr(q);
+    } else if (getU8(q + 1) == GT) {
+      s = q + 1;
+    } else {
+      if (q + 1 >= end) {
+        tail return abandon(E_EOF_IN_PROCESSING_INSTRUCTION, q + 1);
+      }
+      bRun(q, 1);
+      s = q + 1;
+    }
+  }
+}
+
+function emitDoctype(quirks: i32): void {
+  if (quirks != 0) setI32(T_FORCE_QUIRKS, 1);
+  onDoctype();
+  bBegin();
+}
+
+function doctypeEof(p: i32): i32 {
+  error(E_EOF_IN_DOCTYPE, p);
+  emitDoctype(1);
+  tail return eof(p);
+}
+
+// p follows "<!DOCTYPE".
+function sDoctype(p: i32): i32 {
+  // A missing field's offset is 0, not the previous DOCTYPE's, so the log depends on this input alone.
+  setI32(T_NAME_OFF, 0);
+  setI32(T_NAME_LEN, -1);
+  setI32(T_PUBLIC_OFF, 0);
+  setI32(T_PUBLIC_LEN, -1);
+  setI32(T_SYSTEM_OFF, 0);
+  setI32(T_SYSTEM_LEN, -1);
+  setI32(T_FORCE_QUIRKS, 0);
+  if (p >= end) tail return doctypeEof(p);
+  let c = getU8(p);
+  if (isWS(c)) tail return sBeforeDoctypeName(p + 1);
+  if (c != GT) error(E_MISSING_WHITESPACE_BEFORE_DOCTYPE_NAME, p);
+  tail return sBeforeDoctypeName(p);
+}
+
+function sBeforeDoctypeName(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
+  if (getU8(q) == GT) {
+    error(E_MISSING_DOCTYPE_NAME, q);
+    emitDoctype(1);
+    tail return sData(q + 1);
+  }
+  bBegin();
+  var r = nameRun(q, C_TAG_STOP);
+  while (getU8(r) == SLASH) {
+    bRun(r, 1);
+    r = nameRun(r + 1, C_TAG_STOP);
+  }
+  setI32(T_NAME_OFF, bs - base);
+  setI32(T_NAME_LEN, bl);
+  bBegin();
+  if (r >= end) tail return doctypeEof(r);
+  if (getU8(r) == GT) {
+    emitDoctype(0);
+    tail return sData(r + 1);
+  }
+  tail return sAfterDoctypeName(r + 1);
+}
+
+function sAfterDoctypeName(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
+  if (getU8(q) == GT) {
+    emitDoctype(0);
+    tail return sData(q + 1);
+  }
+  let k = lower64(q, 6);
+  if (k == 0x63696c627570) tail return sAfterDoctypeKeyword(q + 6, 0);
+  if (k == 0x6d6574737973) tail return sAfterDoctypeKeyword(q + 6, 1);
+  error(E_INVALID_CHARACTER_SEQUENCE_AFTER_DOCTYPE_NAME, q);
+  setI32(T_FORCE_QUIRKS, 1);
+  tail return sBogusDoctype(q);
+}
+
+// The after DOCTYPE public (sys 0) and system (sys 1) keyword states. Whitespace and EOF are the next state's.
+function sAfterDoctypeKeyword(p: i32, sys: i32): i32 {
+  let c = getU8(p);
+  if (c == DQ || c == SQ) {
+    if (sys == 0) error(E_MISSING_WHITESPACE_AFTER_DOCTYPE_PUBLIC_KEYWORD, p);
+    else error(E_MISSING_WHITESPACE_AFTER_DOCTYPE_SYSTEM_KEYWORD, p);
+    tail return sDoctypeId(p + 1, c, sys);
+  }
+  tail return sBeforeDoctypeId(p, sys);
+}
+
+function sBeforeDoctypeId(p: i32, sys: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
+  let c = getU8(q);
+  if (c == DQ || c == SQ) tail return sDoctypeId(q + 1, c, sys);
+  if (c == GT) {
+    if (sys == 0) error(E_MISSING_DOCTYPE_PUBLIC_IDENTIFIER, q);
+    else error(E_MISSING_DOCTYPE_SYSTEM_IDENTIFIER, q);
+    emitDoctype(1);
+    tail return sData(q + 1);
+  }
+  if (sys == 0) error(E_MISSING_QUOTE_BEFORE_DOCTYPE_PUBLIC_IDENTIFIER, q);
+  else error(E_MISSING_QUOTE_BEFORE_DOCTYPE_SYSTEM_IDENTIFIER, q);
+  setI32(T_FORCE_QUIRKS, 1);
+  tail return sBogusDoctype(q);
+}
+
+function setDoctypeId(sys: i32): void {
+  if (sys == 0) {
+    setI32(T_PUBLIC_OFF, bs - base);
+    setI32(T_PUBLIC_LEN, bl);
+  } else {
+    setI32(T_SYSTEM_OFF, bs - base);
+    setI32(T_SYSTEM_LEN, bl);
+  }
+  bBegin();
+}
+
+// The DOCTYPE public and system identifier (double- and single-quoted) states; p follows the quote.
+function sDoctypeId(p: i32, quote: i32, sys: i32): i32 {
+  var table = SCAN_DOCTYPE_DQ;
+  if (quote == SQ) table = SCAN_DOCTYPE_SQ;
+  bBegin();
+  var s = p;
+  while (true) {
+    let q = scan(s, end, table);
+    bRun(s, q - s);
+    if (q >= end) {
+      setDoctypeId(sys);
+      tail return doctypeEof(q);
+    }
+    let c = getU8(q);
+    if (c == quote) {
+      setDoctypeId(sys);
+      if (sys == 0) tail return sAfterDoctypePublicId(q + 1);
+      tail return sAfterDoctypeSystemId(q + 1);
+    }
+    if (c == GT) {
+      if (sys == 0) error(E_ABRUPT_DOCTYPE_PUBLIC_IDENTIFIER, q);
+      else error(E_ABRUPT_DOCTYPE_SYSTEM_IDENTIFIER, q);
+      setDoctypeId(sys);
+      emitDoctype(1);
+      tail return sData(q + 1);
+    }
+    if (c == CR) {
+      s = cr(q);
+    } else {
+      nul(q);
+      s = q + 1;
+    }
+  }
+}
+
+// The after DOCTYPE public identifier and between DOCTYPE public and system identifiers states.
+function sAfterDoctypePublicId(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
+  let d = getU8(q);
+  if (d == GT) {
+    emitDoctype(0);
+    tail return sData(q + 1);
+  }
+  if (d == DQ || d == SQ) {
+    if (q == p) error(E_MISSING_WHITESPACE_BETWEEN_DOCTYPE_PUBLIC_AND_SYSTEM_IDENTIFIERS, q);
+    tail return sDoctypeId(q + 1, d, 1);
+  }
+  error(E_MISSING_QUOTE_BEFORE_DOCTYPE_SYSTEM_IDENTIFIER, q);
+  setI32(T_FORCE_QUIRKS, 1);
+  tail return sBogusDoctype(q);
+}
+
+function sAfterDoctypeSystemId(p: i32): i32 {
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
+  if (getU8(q) == GT) {
+    emitDoctype(0);
+    tail return sData(q + 1);
+  }
+  error(E_UNEXPECTED_CHARACTER_AFTER_DOCTYPE_SYSTEM_IDENTIFIER, q);
+  tail return sBogusDoctype(q);
+}
+
+function sBogusDoctype(p: i32): i32 {
+  var s = p;
+  while (true) {
+    let q = scan(s, end, SCAN_BOGUS);
+    if (q >= end) {
+      emitDoctype(0);
+      tail return eof(q);
+    }
+    if (getU8(q) == GT) {
+      emitDoctype(0);
+      tail return sData(q + 1);
+    }
+    if (getU8(q) == 0) error(E_UNEXPECTED_NULL_CHARACTER, q);
+    s = q + 1;
+  }
+}

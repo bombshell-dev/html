@@ -1,0 +1,27 @@
+// Linear-memory loads and stores as bare instructions. Memory.default.getX(p) also evaluates Memory.default, a
+// nullable global the start function sets, as a dropped ref.as_non_null that wasm-opt cannot remove. Only
+// ensureMemory (engine/token.zena) reads Memory.default, which is what makes zena declare the module's memory.
+
+@intrinsic('i32.load8_u')
+export declare function getU8(ptr: i32): i32;
+
+@intrinsic('i32.store8')
+export declare function setU8(ptr: i32, value: i32): void;
+
+@intrinsic('i32.load')
+export declare function getI32(ptr: i32): i32;
+
+@intrinsic('i32.store')
+export declare function setI32(ptr: i32, value: i32): void;
+
+@intrinsic('i64.load')
+export declare function getI64(ptr: i32): i64;
+
+@intrinsic('i32.div_u')
+export declare function divU(a: i32, b: i32): i32;
+
+@intrinsic('i64.store')
+export declare function setI64(ptr: i32, value: i64): void;
+
+@intrinsic('i64.clz')
+export declare function clz64(x: i64): i64;

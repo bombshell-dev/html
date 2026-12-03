@@ -1,0 +1,304 @@
+// What the tokenizer hands its sink: the token being emitted (a static block at TOK), the growable memory regions
+// (input-stream errors, parse errors, the current tag's attributes, the sink's output) and the parse error list.
+// String fields are (offset, length) pairs relative to inBase: offsets below the input length point into the
+// input, larger ones into the arena that follows it.
+import { Memory } from 'zena:memory';
+import { getU8, setU8, getI32, setI32, divU } from './mem.zena';
+import { SCAN_INPUT_ERR } from './chartable.zena';
+import { REG, DATA_END } from './layout.zena';
+import {
+  E_CONTROL_CHARACTER_IN_INPUT_STREAM, E_NONCHARACTER_IN_INPUT_STREAM, E_SURROGATE_IN_INPUT_STREAM,
+} from './errors.zena';
+
+@external("rt", "rt_move")
+declare function memMove(dst: i32, src: i32, len: i32): void;
+
+// The first address in [a, b) whose byte is in the stop set at t, else b (engine/rt.wat). Reads up to 15 bytes
+// past b.
+@external("rt", "rt_scan")
+export declare function scan(a: i32, b: i32, t: i32): i32;
+
+// Tokenizer states a sink can switch to after a tag (tree construction does; the test sink stays in data).
+export let S_DATA: i32 = 0;
+export let S_RCDATA: i32 = 1;
+export let S_RAWTEXT: i32 = 2;
+export let S_SCRIPT: i32 = 3;
+export let S_PLAINTEXT: i32 = 4;
+export let S_CDATA: i32 = 5;
+// Stops the tokenizer: tokenize returns 1 without reaching EOF (the fast path's bail, engine/fast.zena).
+export let S_STOP: i32 = 6;
+
+// An attribute record in R_ATTR: atom, name offset, name length, value offset, value length.
+export let ATTR_SIZE: i32 = 20;
+
+// Regions laid out in this order after the arena, each 16 bytes at REG: base, capacity, length (bytes). The tree
+// sink's working regions (node mirror, stacks, pending table text) sit below R_OUT so the sink's output, which grows
+// most, is last and grows without moving anything.
+export let R_IERR: i32 = 0;
+export let R_ERR: i32 = 1;
+export let R_ATTR: i32 = 2;
+export let R_NODE: i32 = 3;
+export let R_OPEN: i32 = 4;
+export let R_AFE: i32 = 5;
+export let R_TMPL: i32 = 6;
+export let R_PEND: i32 = 7;
+// Interned names (engine/names.zena): records, then their hash index.
+export let R_NREC: i32 = 8;
+export let R_NIDX: i32 = 9;
+// Noah's Ark classes of the list of active formatting elements (engine/tree.zena), then their hash index.
+export let R_ARK: i32 = 10;
+export let R_AIDX: i32 = 11;
+export let R_OUT: i32 = 12;
+
+export var inBase: i32 = 0;
+// The host's budget as the most bytes two regions may hold: the node mirror (R_NODE, one record per node) and the op
+// log (R_OUT). MEM_LIMIT for none.
+var nodeBytes: i32 = 0x7fff0000;
+var logBytes: i32 = 0x7fff0000;
+var inCap: i32 = 0;
+// The length of the input the arena follows.
+var inLen: i32 = 0;
+// The next R_IERR record to merge into R_ERR.
+var ieNext: i32 = 0;
+
+// Ends the parse with a nonzero status (engine/rt.wat).
+@external("rt", "rt_fail")
+export declare function fail(status: i32): void;
+
+// parse()'s statuses (wit/html.wit).
+export let ST_MEMORY: i32 = 1;
+export let ST_NODES: i32 = 2;
+export let ST_LOG: i32 = 3;
+export let ST_INPUT: i32 = 4;
+
+// Every address stays below 2 GiB, so sizes and addresses never wrap as i32 and signed compares hold. Each size is
+// checked against the room left below MEM_LIMIT before it is added to anything.
+let MEM_LIMIT: i32 = 0x7fff0000;
+
+// Grows memory to hold end bytes. False when end is past MEM_LIMIT or memory.grow fails.
+function reserve(end: i32): boolean {
+  if (end < 0 || end > MEM_LIMIT) return false;
+  let have = Memory.default.size() << 16;
+  if (have >= end) return true;
+  return Memory.default.grow(((end - have) + 65535) >> 16) >= 0;
+}
+
+function ensureMemory(end: i32): void {
+  if (!reserve(end)) fail(ST_MEMORY);
+}
+
+export function regBase(r: i32): i32 {
+  return getI32(REG + r * 16);
+}
+
+export function regLen(r: i32): i32 {
+  return getI32(REG + r * 16 + 8);
+}
+
+export function regClear(r: i32): void {
+  setI32(REG + r * 16 + 8, 0);
+}
+
+export function regSetLen(r: i32, n: i32): void {
+  setI32(REG + r * 16 + 8, n);
+}
+
+// Reserves n bytes at the end of region r and returns their address. Growing a region moves the regions above it,
+// so an address is only good until the next regPush to a lower region.
+export function regPush(r: i32, n: i32): i32 {
+  let a = REG + r * 16;
+  let len = getI32(a + 8);
+  let end = len + n;
+  // end < len: n is negative or the sum wrapped.
+  if (end > getI32(a + 4) || end < len) grow(r, n);
+  setI32(a + 8, end);
+  return getI32(a) + len;
+}
+
+function grow(r: i32, n: i32): void {
+  let a = REG + r * 16;
+  let len = getI32(a + 8);
+  if (n < 0 || n > MEM_LIMIT - len) fail(ST_MEMORY);
+  let max = budget(r);
+  if (n > max - len) {
+    if (r == R_OUT) fail(ST_LOG);
+    fail(ST_NODES);
+  }
+  let need = (len + n + 15) & -16;
+  let cap = getI32(a + 4);
+  let last = REG + R_OUT * 16;
+  let liveEnd = getI32(last) + getI32(last + 4);
+  let room = MEM_LIMIT - 32 - liveEnd;
+  // Double, or take only what is needed when doubling would not fit.
+  var ncap = need;
+  if (cap > need - cap && cap <= room) ncap = cap * 2;
+  if (ncap > max) ncap = clamp(r, max);
+  let delta = ncap - cap;
+  if (delta > room) fail(ST_MEMORY);
+  ensureMemory(liveEnd + delta + 32);
+  let from = getI32(a) + cap;
+  if (r < R_OUT) memMove(from + delta, from, getI32(last) + getI32(last + 8) - from);
+  setI32(a + 4, ncap);
+  var k = r + 1;
+  while (k <= R_OUT) {
+    setI32(REG + k * 16, getI32(REG + k * 16) + delta);
+    k = k + 1;
+  }
+}
+
+// Sets the budget: the node mirror may hold `nodes` bytes and the log `log` bytes (0: no limit). layout trims both
+// regions' capacities to their budgets, so a push past one reaches grow, which ends the parse with ST_NODES or ST_LOG.
+// Nothing on the hot path checks.
+export function setBudget(nodes: i32, log: i32): void {
+  nodeBytes = MEM_LIMIT;
+  logBytes = MEM_LIMIT;
+  if (nodes > 0 && nodes < MEM_LIMIT) nodeBytes = nodes;
+  if (log > 0 && log < MEM_LIMIT) logBytes = log;
+}
+
+function budget(r: i32): i32 {
+  if (r == R_NODE) return nodeBytes;
+  if (r == R_OUT) return logBytes;
+  return MEM_LIMIT;
+}
+
+// A capacity of at most max that still detects the first byte past it. The log is the last region, so its capacity
+// need not keep the regions above it 16-aligned and is exact; a node record (60 bytes) cannot fit in the rounding.
+function clamp(r: i32, max: i32): i32 {
+  if (r == R_OUT) return max;
+  return (max + 15) & -16;
+}
+
+// The address the host writes cap bytes of input to. The input keeps 16 bytes of slack for SIMD reads past its end.
+export function inbuf(cap: i32): i32 {
+  if (inBase == 0) {
+    inBase = DATA_END;
+    setI32(REG + R_IERR * 16 + 4, 256);
+    setI32(REG + R_ERR * 16 + 4, 1024);
+    setI32(REG + R_ATTR * 16 + 4, 1024);
+    setI32(REG + R_NODE * 16 + 4, 16384);
+    setI32(REG + R_OPEN * 16 + 4, 1024);
+    setI32(REG + R_AFE * 16 + 4, 256);
+    setI32(REG + R_TMPL * 16 + 4, 64);
+    setI32(REG + R_PEND * 16 + 4, 256);
+    setI32(REG + R_OUT * 16 + 4, 65536);
+  }
+  // Outside a parse, so a failure returns 0 instead of ending one. The arena's start, up to 36 bytes past the input,
+  // is reserved here too: layout writes it before it lays out the rest.
+  if (cap < 0 || cap > MEM_LIMIT - 64 - inBase) return 0;
+  var want = inCap;
+  if (cap > inCap) want = (cap + 15) & -16;
+  if (!reserve(inBase + want + 64)) return 0;
+  inCap = want;
+  return inBase;
+}
+
+// Whether the host can have written len bytes at inbuf's address.
+export function inputFits(len: i32): boolean {
+  return len >= 0 && len <= inCap;
+}
+
+// Lays out the arena for len bytes of input right after the input, not after the input buffer's capacity, so the
+// text a host copies has no stale slack. Then lays out the regions and empties them. Returns the arena's address.
+// No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The arena starts with
+// U+FFFD for sinks to point at (fffdOff).
+export function layout(len: i32): i32 {
+  inLen = len;
+  // len <= inCap, which inbuf kept MEM_LIMIT - 64 bytes past inBase at most, so this cannot wrap.
+  let arena = (inBase + len + 16 + 15) & -16;
+  if (len > divU(MEM_LIMIT - 128 - arena, 3)) fail(ST_MEMORY);
+  // Stale bytes between the input and the arena could be invalid UTF-8, and a host decodes the whole text at once.
+  var z = inBase + len;
+  while (z < arena + 4) {
+    setU8(z, 0);
+    z = z + 1;
+  }
+  setU8(arena, 0xef);
+  setU8(arena + 1, 0xbf);
+  setU8(arena + 2, 0xbd);
+  var at = (arena + 4 + len * 3 + 64 + 15) & -16;
+  var r = 0;
+  while (r <= R_OUT) {
+    setI32(REG + r * 16, at);
+    setI32(REG + r * 16 + 8, 0);
+    var cap = getI32(REG + r * 16 + 4);
+    if (cap > budget(r)) {
+      cap = clamp(r, budget(r));
+      setI32(REG + r * 16 + 4, cap);
+    }
+    if (cap > MEM_LIMIT - 32 - at) fail(ST_MEMORY);
+    at = at + cap;
+    r = r + 1;
+  }
+  ensureMemory(at + 32);
+  ieNext = 0;
+  return arena + 4;
+}
+
+// The offset (from inBase) of the U+FFFD at the arena's start.
+export function fffdOff(): i32 {
+  return ((inBase + inLen + 16 + 15) & -16) - inBase;
+}
+
+function pushError(code: i32, off: i32): void {
+  let p = regPush(R_ERR, 8);
+  setI32(p, code);
+  setI32(p + 4, off);
+}
+
+// Merges the input-stream errors at offsets up to off into R_ERR, ahead of a tokenizer error at off.
+function drainTo(off: i32): void {
+  let n = regLen(R_IERR) >> 3;
+  while (ieNext < n) {
+    let e = regBase(R_IERR) + ieNext * 8;
+    let at = getI32(e + 4);
+    if (at > off) return;
+    pushError(getI32(e), at);
+    ieNext = ieNext + 1;
+  }
+}
+
+// Records parse error code at address p; code 0 only merges the input-stream errors up to p. Addresses never
+// decrease, so R_ERR stays sorted. The branch also keeps the sequence out of line at the tokenizer's 70-odd errors.
+export function err(code: i32, p: i32): void {
+  let off = p - inBase;
+  drainTo(off);
+  if (code != 0) pushError(code, off);
+}
+
+// No address reaches MEM_LIMIT, so this one is past every input-stream error.
+export function errFinish(): void {
+  err(0, 0x7fffffff);
+}
+
+function inputError(code: i32, p: i32): void {
+  let e = regPush(R_IERR, 8);
+  setI32(e, code);
+  setI32(e + 4, p - inBase);
+}
+
+// Records the input stream's errors (https://html.spec.whatwg.org/multipage/parsing.html#preprocessing-the-input-stream)
+// for err to merge: every character is consumed exactly once, so they need no tokenizer state.
+export function scanInputErrors(len: i32): void {
+  let b = inBase + len;
+  var p = scan(inBase, b, SCAN_INPUT_ERR);
+  while (p < b) {
+    let c = getU8(p);
+    let c1 = getU8(p + 1);
+    if (c < 0x80) {
+      inputError(E_CONTROL_CHARACTER_IN_INPUT_STREAM, p);
+    } else if (c == 0xc2) {
+      if (c1 <= 0x9f) inputError(E_CONTROL_CHARACTER_IN_INPUT_STREAM, p);
+    } else if (c == 0xed) {
+      if (c1 >= 0xa0) inputError(E_SURROGATE_IN_INPUT_STREAM, p);
+    } else if (c == 0xef) {
+      let c2 = getU8(p + 2);
+      if ((c1 == 0xb7 && c2 >= 0x90 && c2 <= 0xaf) || (c1 == 0xbf && c2 >= 0xbe)) {
+        inputError(E_NONCHARACTER_IN_INPUT_STREAM, p);
+      }
+    } else if ((c1 & 0x0f) == 0x0f && getU8(p + 2) == 0xbf && getU8(p + 3) >= 0xbe) {
+      inputError(E_NONCHARACTER_IN_INPUT_STREAM, p);
+    }
+    p = scan(p + 1, b, SCAN_INPUT_ERR);
+  }
+}

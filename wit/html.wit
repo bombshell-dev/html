@@ -1,0 +1,57 @@
+// The shipping engine (build/html.wasm) as documentation. The artifact is a core module with this i32 ABI, not a
+// component: every function takes and returns i32 (u32 below where the value is an address), its only other export
+// is its memory, and it has no imports. src/index.ts is the host side.
+package bomb-sh:html@0.0.0;
+
+world html {
+  /// The address to write up to `cap` bytes of UTF-8 input to. 16 bytes of slack follow it. 0 when the engine
+  /// cannot hold `cap` bytes: it keeps all of its memory below 2 GiB, and `memory.grow` may fail before that.
+  export inbuf: func(cap: u32) -> u32;
+
+  /// Keys the hashes of the tables the engine indexes by input bytes (SipHash-1-3, 128-bit key `a b c d`, low word
+  /// first). A host seeds each instance once with random words, so input cannot be crafted to collide in them; an
+  /// unseeded instance uses key 0. The op log never depends on the key.
+  export seed: func(a: u32, b: u32, c: u32, d: u32);
+
+  /// Parses `len` bytes at inbuf's address. `context` 0 parses a document; otherwise it is the atom id of the
+  /// fragment's context element, or -1 for a name that is not an atom. `flags`: bit 0 the scripting flag, bits 1-2
+  /// the context element's namespace (0 HTML, 1 SVG, 2 MathML), bit 3 the context element is an HTML integration
+  /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks),
+  /// bit 7 skip the fragment fast path.
+  ///
+  /// `max-nodes` and `max-log` are an optional budget, 0 for none: the most nodes the log may create besides node 0,
+  /// and the most bytes the log may hold (a record counts at its largest, before an Add attributes record drops the
+  /// names the element already has). A node budget past what 2 GiB of memory can hold (about 35 million nodes) is no
+  /// budget. The spec makes some input build a tree quadratic in its size, so a host that parses untrusted input sets
+  /// them. A parse that stays within them gives the same log as one without them.
+  ///
+  /// Returns a status. 0: the log is complete. 1: memory ran out (`memory.grow` failed, or the parse needed memory
+  /// past 2 GiB). 2: the parse would create more than `max-nodes` nodes. 3: the log would pass `max-log` bytes.
+  /// 4: `len` is more than the last `inbuf` call reserved. After a nonzero status the log and node count describe a
+  /// partial parse and must be discarded; the next parse starts clean. Running out of memory or budget never traps.
+  export parse: func(len: u32, context: s32, %flags: u32, max-nodes: u32, max-log: u32) -> s32;
+  /// How the last parse used the fragment fast path: 0 not tried, 1 it built the log, 2-7 the reason it handed the
+  /// input to the full builder (FAST_BAIL_* in engine/fast.zena). The log is the same either way.
+  export fast-result: func() -> u32;
+
+  /// The op log (docs/op-log.md): its address and its length in bytes.
+  export log: func() -> u32;
+  export log-len: func() -> u32;
+  /// The nodes the log creates, counting node 0.
+  export node-count: func() -> u32;
+  /// The end of the bytes the log's strings point into, which start at inbuf's address.
+  export text-end: func() -> u32;
+
+  /// Tokenizer parse errors as (code, byte offset) pairs, sorted by offset. Code names are in src/errors.ts.
+  /// Tree construction errors are not reported.
+  export errors: func() -> u32;
+  export error-count: func() -> u32;
+
+  /// 64 bytes the host may write a name into before calling atom.
+  export scratch: func() -> u32;
+  /// The atom id of the `n` lowercase bytes at `p`, or 0.
+  export atom: func(p: u32, n: u32) -> u32;
+  /// An atom's name: its address and length.
+  export atom-text: func(id: u32) -> u32;
+  export atom-len: func(id: u32) -> u32;
+}

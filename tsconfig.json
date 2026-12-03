@@ -1,3 +1,8 @@
 {
-  "extends": "@bomb.sh/tools/tsconfig.json"
+	"extends": "@bomb.sh/tools/tsconfig.json",
+	"compilerOptions": {
+		"types": ["node"],
+		// WebAssembly's types live in the DOM lib; the engine targets browsers as well as Node.
+		"lib": ["es2024", "dom"]
+	}
 }
