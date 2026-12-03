@@ -635,25 +635,23 @@ export let A_DEFINITIONURL: i32 = 558;
 export let A_DEFINITION_URL_ADJ: i32 = 559;
 
 let AT_CAT: i32 = 2304;
-let AT_DISP: i32 = 4544;
-let AT_SLOT: i32 = 11424;
-let AT_LEN: i32 = 4800;
-let AT_OFF: i32 = 10300;
-let AT_FLAGS: i32 = 5360;
-let AT_TEXT: i32 = 5920;
+let AT_SLOT: i32 = 11168;
+let AT_LEN: i32 = 4544;
+let AT_OFF: i32 = 10044;
+let AT_FLAGS: i32 = 5104;
+let AT_TEXT: i32 = 5664;
 
 function lowBytes(w: i64, n: i32): i64 {
   if (n >= 8) return w;
   return w & (((1 as i64) << ((n * 8) as i64)) - (1 as i64));
 }
 
-// The slot address of the n bytes at p (1 to 19), whether or not they name an atom.
+// The first slot to probe for the n bytes at p (1 to 19).
 function slotAt(p: i32, n: i32): i32 {
   var w1: i64 = 0;
   if (n > 8) w1 = getI64(p + n - 8);
   let h = ((lowBytes(getI64(p), n) * 0x1e3779b97f4a7c15) ^ w1 ^ (n as i64)) * 0x6c8e9cf570932bd5;
-  let d = getU8(AT_DISP + ((h >>> 56) as i32)) as i64;
-  return AT_SLOT + ((((h ^ (d * 0x5bd1e9955bd1e995)) * 0x1e3779b97f4a7c15) >>> 55) as i32) * 2;
+  return (h >>> 54) as i32;
 }
 
 // Fills the derived tables, once, from engine/rt.wat's start function. Each i32 store into the offset table also
@@ -669,29 +667,40 @@ export function initAtoms(): void {
   id = 1;
   while (id <= ATOM_COUNT) {
     if ((getU8(AT_FLAGS + id - 1) & 7) == 0) {
-      let s = slotAt(atomText(id), atomLen(id));
-      setU8(s, id);
-      setU8(s + 1, id >> 8);
+      var s = slotAt(atomText(id), atomLen(id));
+      while ((getI32(AT_SLOT + s * 2) & 0xffff) != 0) s = (s + 1) & 1023;
+      setU8(AT_SLOT + s * 2, id);
+      setU8(AT_SLOT + s * 2 + 1, id >> 8);
     }
     id = id + 1;
   }
+}
+
+// Whether atom id is the n bytes at p, whose first 8 (masked to n) are w0.
+function atomIs(id: i32, p: i32, n: i32, w0: i64): boolean {
+  let o = getI32(AT_OFF + id * 2);
+  let t = AT_TEXT + (o & 0xffff);
+  if ((o >>> 16) - (o & 0xffff) != n) return false;
+  if (lowBytes(getI64(t), n) != w0) return false;
+  var i = 8;
+  while (i < n) {
+    if (lowBytes(getI64(t + i), n - i) != lowBytes(getI64(p + i), n - i)) return false;
+    i = i + 8;
+  }
+  return true;
 }
 
 // The atom id of the n lowercase bytes at p, or 0. Reads up to 8 bytes past p + n.
 export function atomAt(p: i32, n: i32): i32 {
   if (n > 19 || n == 0) return 0;
   let w0 = lowBytes(getI64(p), n);
-  let id = getI32(slotAt(p, n)) & 0xffff;
-  let o = getI32(AT_OFF + id * 2);
-  let t = AT_TEXT + (o & 0xffff);
-  if ((o >>> 16) - (o & 0xffff) != n) return 0;
-  if (lowBytes(getI64(t), n) != w0) return 0;
-  var i = 8;
-  while (i < n) {
-    if (lowBytes(getI64(t + i), n - i) != lowBytes(getI64(p + i), n - i)) return 0;
-    i = i + 8;
+  var s = slotAt(p, n);
+  while (true) {
+    let id = getI32(AT_SLOT + s * 2) & 0xffff;
+    if (id == 0) return 0;
+    if (atomIs(id, p, n, w0)) return id;
+    s = (s + 1) & 1023;
   }
-  return id;
 }
 
 export function atomCat(id: i32): i32 {

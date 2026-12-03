@@ -44,14 +44,12 @@ if (ordered.length >= KEY_SLOTS) {
 const hashed = ordered.filter((a) => a.hashed);
 const MAX_LEN = Math.max(...hashed.map((a) => a.name.length));
 
-// Hash and displace: bucket = top bits of h, slot = top bits of (h ^ disp[bucket] * K) * M1. The search tries
-// displacements bucket by bucket, largest bucket first, until every hashed atom has its own slot.
+// An open-addressing table, built at instantiation (initAtoms): slot = top bits of h, then linear probing. With the
+// table under half full, almost every lookup ends at its first slot.
 const M64 = (1n << 64n) - 1n;
 const M1 = 0x9e3779b97f4a7c15n & ((1n << 63n) - 1n);
 const M2 = 0x6c8e9cf570932bd5n;
-const K = 0x5bd1e9955bd1e995n;
-const BUCKET_BITS = 8;
-const SLOT_BITS = Math.ceil(Math.log2(hashed.length / 0.95));
+const SLOT_BITS = Math.ceil(Math.log2(hashed.length * 2));
 const SLOTS = 1 << SLOT_BITS;
 function words64(name) {
 	const b = Buffer.from(name, 'latin1');
@@ -66,28 +64,18 @@ function words64(name) {
 function baseHash({ w0, w1, n }) {
 	return ((((w0 * M1) & M64) ^ w1 ^ BigInt(n)) * M2) & M64;
 }
-const bucketOf = (h) => Number(h >> BigInt(64 - BUCKET_BITS));
-const slotOf = (h, d) =>
-	Number((((h ^ ((BigInt(d) * K) & M64)) * M1) & M64) >> BigInt(64 - SLOT_BITS));
-
-const hashes = hashed.map((a) => baseHash(words64(a.name)));
-const buckets = Array.from({ length: 1 << BUCKET_BITS }, () => []);
-hashed.forEach((a, i) => buckets[bucketOf(hashes[i])].push(i));
-const disp = Buffer.alloc(1 << BUCKET_BITS);
-const slots = new Uint16Array(SLOTS);
-const order = [...buckets.keys()].toSorted((a, b) => buckets[b].length - buckets[a].length);
-for (const b of order) {
-	if (buckets[b].length === 0) continue;
-	let d = 0;
-	for (; d < 256; d++) {
-		const want = buckets[b].map((i) => slotOf(hashes[i], d));
-		if (new Set(want).size === want.length && want.every((s) => slots[s] === 0)) {
-			buckets[b].forEach((i, j) => (slots[want[j]] = ids.get(hashed[i])));
-			break;
-		}
+// The longest probe initAtoms's insertion order produces, for the log line.
+const probe = new Uint8Array(SLOTS);
+let maxProbe = 0;
+for (const a of hashed) {
+	let s = Number(baseHash(words64(a.name)) >> BigInt(64 - SLOT_BITS));
+	let k = 1;
+	while (probe[s]) {
+		s = (s + 1) & (SLOTS - 1);
+		k++;
 	}
-	if (d === 256) throw new GeneratorError('atoms.mjs', `bucket ${b} has no displacement`);
-	disp[b] = d;
+	probe[s] = 1;
+	maxProbe = Math.max(maxProbe, k);
 }
 
 // Tree construction's categories (categories.mjs) as one u32 per id: BITS from bit 0, the "in body" start tag rule
@@ -121,7 +109,7 @@ const groups = (table, shift) => {
 const startGroups = groups(BODY_START, 16);
 const endGroups = groups(BODY_END, 24);
 
-// Layout at ATOM_BASE: categories (u32 per id), displacement (u8 per bucket), id -> length (u8), id -> flags (u8),
+// Layout at ATOM_BASE: categories (u32 per id), id -> length (u8), id -> flags (u8),
 // then the names. Zeroed memory after the data holds two tables the start function (initAtoms) derives, since they
 // compress far worse than what they derive from: id -> text end (u16, so an i32 read at id gives start | end << 16),
 // summed from the lengths, and slot -> id (u16), from hashing each hashed atom's name.
@@ -136,11 +124,10 @@ ordered.forEach((a, i) => {
 	}
 });
 const AT_CAT = ATOM_BASE;
-const AT_DISP = AT_CAT + cat.length;
-const AT_LEN = AT_DISP + disp.length;
+const AT_LEN = AT_CAT + cat.length;
 const AT_FLAGS = AT_LEN + lens.length;
 const AT_TEXT = AT_FLAGS + flags.length;
-const data = Buffer.concat([cat, disp, lens, flags, text]);
+const data = Buffer.concat([cat, lens, flags, text]);
 // The derived tables. The offset table has 2 bytes of slack for initAtoms's last i32 store.
 const AT_OFF = (AT_TEXT + text.length + 16 + 3) & ~3;
 const AT_SLOT = AT_OFF + 2 * (ordered.length + 2) + 2;
@@ -177,7 +164,6 @@ for (const a of ordered) {
 }
 out += `
 let AT_CAT: i32 = ${AT_CAT};
-let AT_DISP: i32 = ${AT_DISP};
 let AT_SLOT: i32 = ${AT_SLOT};
 let AT_LEN: i32 = ${AT_LEN};
 let AT_OFF: i32 = ${AT_OFF};
@@ -189,13 +175,12 @@ function lowBytes(w: i64, n: i32): i64 {
   return w & (((1 as i64) << ((n * 8) as i64)) - (1 as i64));
 }
 
-// The slot address of the n bytes at p (1 to ${MAX_LEN}), whether or not they name an atom.
+// The first slot to probe for the n bytes at p (1 to ${MAX_LEN}).
 function slotAt(p: i32, n: i32): i32 {
   var w1: i64 = 0;
   if (n > 8) w1 = getI64(p + n - 8);
   let h = ((lowBytes(getI64(p), n) * 0x${M1.toString(16)}) ^ w1 ^ (n as i64)) * 0x${M2.toString(16)};
-  let d = getU8(AT_DISP + ((h >>> ${64 - BUCKET_BITS}) as i32)) as i64;
-  return AT_SLOT + ((((h ^ (d * 0x${K.toString(16)})) * 0x${M1.toString(16)}) >>> ${64 - SLOT_BITS}) as i32) * 2;
+  return (h >>> ${64 - SLOT_BITS}) as i32;
 }
 
 // Fills the derived tables, once, from engine/rt.wat's start function. Each i32 store into the offset table also
@@ -211,29 +196,40 @@ export function initAtoms(): void {
   id = 1;
   while (id <= ATOM_COUNT) {
     if ((getU8(AT_FLAGS + id - 1) & 7) == 0) {
-      let s = slotAt(atomText(id), atomLen(id));
-      setU8(s, id);
-      setU8(s + 1, id >> 8);
+      var s = slotAt(atomText(id), atomLen(id));
+      while ((getI32(AT_SLOT + s * 2) & 0xffff) != 0) s = (s + 1) & ${SLOTS - 1};
+      setU8(AT_SLOT + s * 2, id);
+      setU8(AT_SLOT + s * 2 + 1, id >> 8);
     }
     id = id + 1;
   }
+}
+
+// Whether atom id is the n bytes at p, whose first 8 (masked to n) are w0.
+function atomIs(id: i32, p: i32, n: i32, w0: i64): boolean {
+  let o = getI32(AT_OFF + id * 2);
+  let t = AT_TEXT + (o & 0xffff);
+  if ((o >>> 16) - (o & 0xffff) != n) return false;
+  if (lowBytes(getI64(t), n) != w0) return false;
+  var i = 8;
+  while (i < n) {
+    if (lowBytes(getI64(t + i), n - i) != lowBytes(getI64(p + i), n - i)) return false;
+    i = i + 8;
+  }
+  return true;
 }
 
 // The atom id of the n lowercase bytes at p, or 0. Reads up to 8 bytes past p + n.
 export function atomAt(p: i32, n: i32): i32 {
   if (n > ${MAX_LEN} || n == 0) return 0;
   let w0 = lowBytes(getI64(p), n);
-  let id = getI32(slotAt(p, n)) & 0xffff;
-  let o = getI32(AT_OFF + id * 2);
-  let t = AT_TEXT + (o & 0xffff);
-  if ((o >>> 16) - (o & 0xffff) != n) return 0;
-  if (lowBytes(getI64(t), n) != w0) return 0;
-  var i = 8;
-  while (i < n) {
-    if (lowBytes(getI64(t + i), n - i) != lowBytes(getI64(p + i), n - i)) return 0;
-    i = i + 8;
+  var s = slotAt(p, n);
+  while (true) {
+    let id = getI32(AT_SLOT + s * 2) & 0xffff;
+    if (id == 0) return 0;
+    if (atomIs(id, p, n, w0)) return id;
+    s = (s + 1) & ${SLOTS - 1};
   }
-  return id;
 }
 
 export function atomCat(id: i32): i32 {
@@ -272,5 +268,5 @@ if (moved >= 0) {
 }
 fs.writeFileSync(idFile, JSON.stringify(names) + '\n');
 console.info(
-	`atoms: ${ordered.length} (${hashed.length} hashed, max ${MAX_LEN} bytes), ${SLOTS} slots, ${data.length} bytes`,
+	`atoms: ${ordered.length} (${hashed.length} hashed, max ${MAX_LEN} bytes), ${SLOTS} slots (longest probe ${maxProbe}), ${data.length} bytes`,
 );
