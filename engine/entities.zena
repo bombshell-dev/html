@@ -14,6 +14,20 @@ function setValue(v: i32): void {
   entCp2 = getI32(ENT_SECOND + ((v >>> 16) & 30)) & 0xffff;
 }
 
+// The code point of the k-byte name at p if it is a mathematical alphanumeric letter the table leaves out, else 0.
+function mathLetter(p: i32, k: i32): i32 {
+  let c = getU8(p) | 32;
+  if (c < 97 || c > 122) return 0;
+  let w = getI32(p + 1);
+  var base = 0;
+  if (k == 3 && (w & 0xffff) == 0x7266) base = 120068;
+  if (k == 4 && (w & 0xffffff) == 0x66706f) base = 120120;
+  if (k == 4 && (w & 0xffffff) == 0x726373) base = 119964;
+  if (base == 0) return 0;
+  if (getU8(p) >= 97) return base + 26 + getU8(p) - 97;
+  return base + getU8(p) - 65;
+}
+
 function alnumRun(p: i32, end: i32): i32 {
   var q = p;
   while (q < end && (getU8(CLASS + getU8(q)) & (C_ALPHA | C_DIGIT)) != 0) q = q + 1;
@@ -21,10 +35,10 @@ function alnumRun(p: i32, end: i32): i32 {
 }
 
 let ENT_IDX: i32 = 14624;
-let ENT_VAL: i32 = 14758;
-let ENT_FC: i32 = 21133;
-let ENT_COUNT: i32 = 2125;
-let ENT_BLOCKS: i32 = 67;
+let ENT_VAL: i32 = 14750;
+let ENT_FC: i32 = 20726;
+let ENT_COUNT: i32 = 1992;
+let ENT_BLOCKS: i32 = 63;
 let ENT_B: i32 = 32;
 
 // -1, 0 or 1 as the n bytes at p sort before, equal or after the block head at h.
@@ -97,6 +111,11 @@ export function entMatch(p: i32, end: i32): i32 {
     let i = find(p, k);
     if (i >= 0) {
       setValue(valueAt(i));
+      return k + 1;
+    }
+    let m = mathLetter(p, k);
+    if (m != 0) {
+      setValue(m);
       return k + 1;
     }
   }

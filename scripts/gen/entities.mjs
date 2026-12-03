@@ -8,9 +8,19 @@ const E = JSON.parse(
 	fs.readFileSync(new URL('../../vendor/entities.json', import.meta.url), 'utf8'),
 );
 const byteOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// The mathematical alphanumeric letters (&Afr; 𝔄, &aopf; 𝕒, &Ascr; 𝒜) whose code point follows from the letter
+// (mathLetter in the generated code) stay out of the table; the ones Unicode put in Letterlike Symbols stay in.
+const MATH = { fr: 0x1d504, opf: 0x1d538, scr: 0x1d49c };
+const mathLetter = (n) => {
+	const m = /^([A-Za-z])(fr|opf|scr)$/.exec(n);
+	if (!m) return 0;
+	const c = m[1].charCodeAt(0);
+	return MATH[m[2]] + (c >= 97 ? 26 + c - 97 : c - 65);
+};
 const names = Object.keys(E)
 	.filter((k) => k.endsWith(';'))
 	.map((k) => k.slice(1, -1))
+	.filter((n) => mathLetter(n) !== E[`&${n};`].codepoints[0] || E[`&${n};`].codepoints.length > 1)
 	.toSorted(byteOrder);
 const legacy = new Set(
 	Object.keys(E)
@@ -57,6 +67,20 @@ let ENT_SECOND: i32 = ${ENT_BASE};
 function setValue(v: i32): void {
   entCp1 = v & 0x1ffff;
   entCp2 = getI32(ENT_SECOND + ((v >>> 16) & 30)) & 0xffff;
+}
+
+// The code point of the k-byte name at p if it is a mathematical alphanumeric letter the table leaves out, else 0.
+function mathLetter(p: i32, k: i32): i32 {
+  let c = getU8(p) | 32;
+  if (c < 97 || c > 122) return 0;
+  let w = getI32(p + 1);
+  var base = 0;
+  if (k == 3 && (w & 0xffff) == 0x7266) base = ${MATH.fr};
+  if (k == 4 && (w & 0xffffff) == 0x66706f) base = ${MATH.opf};
+  if (k == 4 && (w & 0xffffff) == 0x726373) base = ${MATH.scr};
+  if (base == 0) return 0;
+  if (getU8(p) >= 97) return base + 26 + getU8(p) - 97;
+  return base + getU8(p) - 65;
 }
 
 function alnumRun(p: i32, end: i32): i32 {
@@ -177,6 +201,11 @@ export function entMatch(p: i32, end: i32): i32 {
     let i = find(p, k);
     if (i >= 0) {
       setValue(valueAt(i));
+      return k + 1;
+    }
+    let m = mathLetter(p, k);
+    if (m != 0) {
+      setValue(m);
       return k + 1;
     }
   }
