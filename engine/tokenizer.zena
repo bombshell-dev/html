@@ -337,11 +337,11 @@ function sScript(p: i32): i32 {
     if (q >= end) tail return eof(q);
     let c = getU8(q);
     if (c == LT) {
-      let d = getU8(q + 1);
-      if (d == SLASH) tail return sTextEndTag(q + 2, S_SCRIPT);
-      if (d == BANG) {
+      if (getU8(q + 1) == SLASH) tail return sTextEndTag(q + 2, S_SCRIPT);
+      // "<!--" starts the escaped state, which takes the dashes; "<!" and "<!-" alone are text.
+      if (getI32(q) == 0x2d2d213c) {
         bRun(q, 2);
-        tail return sScriptEscapeStart(q + 2);
+        tail return sScriptEscaped(q + 2);
       }
       bRun(q, 1);
       s = q + 1;
@@ -400,15 +400,6 @@ function sTextEndTag(p: i32, state: i32): i32 {
   }
   bRun(p - 2, n + 2);
   tail return resumeText(state, q);
-}
-
-function sScriptEscapeStart(p: i32): i32 {
-  if (getU8(p) == DASH) {
-    if (getU8(p + 1) == DASH) tail return sScriptEscaped(p);
-    bRun(p, 1);
-    tail return sScript(p + 1);
-  }
-  tail return sScript(p);
 }
 
 // The script data escaped, escaped dash and escaped dash dash states: only a '>' after two or more dashes tells the
