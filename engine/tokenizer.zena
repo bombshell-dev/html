@@ -1258,11 +1258,9 @@ function sAfterDoctypeName(p: i32): i32 {
   tail return sBogusDoctype(q);
 }
 
-// The after DOCTYPE public (sys 0) and system (sys 1) keyword states.
+// The after DOCTYPE public (sys 0) and system (sys 1) keyword states. Whitespace and EOF are the next state's.
 function sAfterDoctypeKeyword(p: i32, sys: i32): i32 {
-  if (p >= end) tail return doctypeEof(p);
   let c = getU8(p);
-  if (isWS(c)) tail return sBeforeDoctypeId(p + 1, sys);
   if (c == DQ || c == SQ) {
     if (sys == 0) error(E_MISSING_WHITESPACE_AFTER_DOCTYPE_PUBLIC_KEYWORD, p);
     else error(E_MISSING_WHITESPACE_AFTER_DOCTYPE_SYSTEM_KEYWORD, p);
@@ -1336,13 +1334,8 @@ function sDoctypeId(p: i32, quote: i32, sys: i32): i32 {
 
 // The after DOCTYPE public identifier and between DOCTYPE public and system identifiers states.
 function sAfterDoctypePublicId(p: i32): i32 {
-  if (p >= end) tail return doctypeEof(p);
-  let c = getU8(p);
-  var q = p;
-  if (isWS(c)) {
-    q = skipWS(p);
-    if (q >= end) tail return doctypeEof(q);
-  }
+  let q = skipWS(p);
+  if (q >= end) tail return doctypeEof(q);
   let d = getU8(q);
   if (d == GT) {
     emitDoctype(0);
