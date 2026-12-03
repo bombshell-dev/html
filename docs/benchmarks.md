@@ -181,7 +181,8 @@ Size, in bytes:
 | `src/wasm.ts` | 33,963 | | |
 | `src/index.ts`, bundled and minified | 5,619 | 2,517 | 2,286 |
 
-The size hillclimb's target, -15%, is 22,321 B or less.
+The size hillclimb's target, -15%, is 22,321 B or less. It reached 21,930 B
+([Size hillclimb](decisions.md#size-hillclimb)).
 
 Speed, CPU time per operation, median of 32 rounds, with MAD/median:
 

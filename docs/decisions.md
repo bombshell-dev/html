@@ -26,6 +26,8 @@ rounds. Each run includes copying the input into the engine's memory.
 
 ## Where the bytes go
 
+These are phase 1's numbers. [Size hillclimb](#size-hillclimb) replaced the entity and atom table formats.
+
 `wasm-opt --metrics` reports 22,655 B of memory data (zero runs inside the tables are dropped by memory packing) and
 74 functions. The tables, compressed alone:
 
@@ -41,9 +43,9 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 
 | Trick | Measurement |
 | --- | --- |
-| **Front-coded entity table** (sorted names in blocks of 32, each entry its shared-prefix length then its suffix; a byte below `'0'` ends a suffix, so entries carry no length; block heads binary-searched; values as three byte planes). | Against a DAFSA with rank-summing minimal perfect hash (the Ladybird/Zig std shape): engine 36,948 / 19,177 / 16,730 B against 44,043 / 25,517 / 21,943 B, **-6.3 KB gzip, -5.2 KB brotli**. Also faster: 79 against 56 MB/s on a document of every entity name, 103 against 49 MB/s on common entities. Both pass the whole suite. |
+| **Front-coded entity table**, replaced by [Size hillclimb](#size-hillclimb)'s code point order (sorted names in blocks of 32, each entry its shared-prefix length then its suffix; a byte below `'0'` ends a suffix, so entries carry no length; block heads binary-searched; values as three byte planes). | Against a DAFSA with rank-summing minimal perfect hash (the Ladybird/Zig std shape): engine 36,948 / 19,177 / 16,730 B against 44,043 / 25,517 / 21,943 B, **-6.3 KB gzip, -5.2 KB brotli**. Also faster: 79 against 56 MB/s on a document of every entity name, 103 against 49 MB/s on common entities. Both pass the whole suite. |
 | Values as byte planes (all low bytes, then middle, then high). | Table alone: 3,866 B gzip against 4,263 B for packed 24-bit words, 4,116 B as UTF-8 strings. |
-| Block size 32 for the front-coded table. | B=8: +863 B gzip, +20%/+18% entity throughput. B=16: +296 B gzip, +13%/+18%. B=64: -156 B gzip, -21%/-40%. Entity-dense input is rare enough that 32 wins. |
+| Block size 32 for the front-coded table (`ENT=fc`). | B=8: +863 B gzip, +20%/+18% entity throughput. B=16: +296 B gzip, +13%/+18%. B=64: -156 B gzip, -21%/-40%. Entity-dense input is rare enough that 32 wins. |
 | Longest match as "whole alphanumeric run + `;`", else the legacy names (at most 6 bytes) as prefixes. Only a whole run can end in `;`, so the table needs exact lookups only. | Replaces a trie walk; makes the front-coded table possible at all. |
 | **Nibble-table SIMD scan** (`rt_scan`): one routine classifies 16 bytes per step against any byte set with at most 8 distinct low-nibble patterns per high nibble (`lo[b & 15] & hi[b >> 4]`, two `i8x16.swizzle`). Every run state (data, RCDATA, RAWTEXT, script, PLAINTEXT, quoted attribute values, comments, bogus comments, CDATA, PI data, DOCTYPE identifiers) and the input-error pass share it, each with a 32-byte table. | Against the same routine scalar (one table test per byte): 613 against 429 MB/s (**+43%**) for +42 B gzip. One routine instead of typestrip's per-arity `find3`. |
 | **Input-stream errors in a separate SIMD pass**, merged into the error list by offset as tokenizer errors are recorded. Every character is consumed exactly once, so the pass needs no tokenizer state, and the run states' stop sets stay at 2-4 bytes instead of every control and noncharacter lead byte. | Costs 2-3% throughput (619-623 against 603-609 MB/s without it) and 163 B gzip. Error order and positions match html5lib for every case. |
@@ -51,7 +53,7 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 | **One string builder, zero-copy until it can't be.** Text, names, attribute values, comments and DOCTYPE fields all go through one builder that points into the input while it holds one contiguous untransformed run and spills to the arena on the first byte the input does not hold. Characters accumulate until another token starts. | No transform grows input more than 3x (NUL to U+FFFD), so the arena is sized once per parse and never moves; only the error, attribute and output regions grow. |
 | `rt_copy`: builder appends of up to 16 bytes as one unaligned `v128` load/store instead of `memory.copy`. | +5-10% on entity-dense input (82 against 79 MB/s, 111 against 100 MB/s), corpus flat, +25 B gzip. |
 | A NUL written past the input's end, so scalar name loops need no bounds check of their own. | Not measured separately; NUL already stops every name loop. |
-| Perfect-hash atoms with hash-and-displace (256 one-byte displacements, 512 slots for 464 names). A single multiplier, typestrip's keyword trick, cannot be collision-free for this many keys. | 512 slots instead of 1,024: -230 B gzip, -59 B brotli. |
+| Perfect-hash atoms with hash-and-displace, replaced by [Size hillclimb](#size-hillclimb)'s open addressing (256 one-byte displacements, 512 slots for 464 names). A single multiplier, typestrip's keyword trick, cannot be collision-free for this many keys. | 512 slots instead of 1,024: -230 B gzip, -59 B brotli. |
 | `-Oz` for both `wasm-opt` passes (typestrip uses `-O2`). | 36,517 / 19,181 / 16,743 B against 36,983 / 19,204 / 16,792 B; three alternating runs of 15 rounds put the two within noise (566-615 against 573-599 MB/s). Re-measure when tree construction lands. |
 | `--closed-world --gufa-optimizing --low-memory-unused --one-caller-inline-max-function-size=150`, as in typestrip. | Not re-measured; the module has the same shape (i32-only exports, static data above 1 KiB). |
 
@@ -607,6 +609,78 @@ end tag hashes its name) 1.31-1.37 to 1.49-1.52 ms (+11% to +14%), and 3,000 tag
 interns its names past the eighth) 1.96-2.01 to 2.28-2.32 ms (+15%). Repeated formatting elements with attributes
 (Noah's Ark hashing) did not change. Skipping SipHash's tweak block for names, which the ark hash needs and names do
 not, saved 2% on the custom elements and was not kept.
+
+## Size hillclimb
+
+The size hillclimb took `html.wasm` from 26,260 B to 21,930 B brotli -11 (-16.5%), against a target of 22,321 B (-15%).
+`tokens.wasm` went from 18,006 B to 14,026 B and `src/wasm.ts` from 33,963 B to 28,553 B. [Benchmarks](benchmarks.md)
+describes the metric and the A/B protocol. Each step was one commit, gated on the test suite, `check:engine`, a
+1M-input fuzz run and a fragment speed A/B.
+
+Against the starting engine, with `--samples 64`, the headline (`fragment e2e fast`) is 2.0% faster [-2.8%, -1.2%],
+`fragment parse fast` 4.4% faster and `ui innerHTML` 0.7% faster, mostly from the entity table below. `corpus engine`
+is 4.8% slower [+3.9%, +5.7%] and `corpus e2e` 0.7% slower. Bisecting puts most of the corpus cost in two tree
+construction commits that trade a call per element for bytes: the insert-from-token sequence out of line (+1.1%,
+-155 B) and the early insertion modes sharing their anything-else actions (+1.7%, -158 B).
+
+Total brotli size is chaotic at the scale of one commit: two builds whose content differs by a few bytes can read 50
+to 150 B apart, while the brotli size of the code section alone moves smoothly. A step whose total rose against its
+code section's trend was judged by the stack's end state: dropping it at the end had to make the total larger.
+
+### Tables derived at instantiation
+
+The largest wins came from storing what compresses well and deriving the rest. `engine/rt.wat` declares a start
+function that calls the Zena module's `rt_init`, which fills tables in zeroed memory above the static data once, when
+the module is instantiated. Zena drops module-level initializers nothing reads and rejects top-level statements, and
+`wasm-merge` leaves the import unresolved when the start function is the import itself, so `rt.wat` starts a local
+function that calls it. Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
+costs nothing more.
+
+| Table | Stored | Derived at instantiation | brotli -11 |
+| --- | --- | --- | --- |
+| Atom offsets | u8 lengths (293 B compressed alone) | u16 text ends, by a prefix sum (the stored table was 687 B) | -597 B |
+| Atom slots | nothing | an open-addressing table, 1,024 slots for 464 names, filled by hashing each name with the lookup's own hash | -566 B, then -115 B for dropping the 256 displacements |
+| Entities | names in code point order, each ended by a byte below `'0'` that carries its value's high bits, then the code point deltas | the values (u32 per entry), each name's offset, and an FNV-1a open-addressing table of 4,096 slots | -1,525 B |
+
+The entity table replaces the front-coded one in [Kept](#kept). In code point order aliases sit together (`larr`,
+`leftarrow`, `LeftArrow`, `ShortLeftArrow`, `slarr`), so most deltas are 0 or small. The names compress almost as
+well as front coding, and the values, three incompressible byte planes in name order (3.1 KB compressed), cost about
+500 B. Aliases go longest first, which compressed best of the orders tried (-12 B). Lookup is one hash and usually one
+comparison, instead of a binary search over block heads and a walk through a block. `ENT=fc` and `ENT=dafsa` still
+build the earlier encodings for comparison.
+
+The 156 mathematical alphanumeric letters (`&Afr;` 𝔄, `&aopf;` 𝕒, `&Ascr;` 𝒜) left the table (-327 B): their code
+points follow from the letter. The ones Unicode placed in Letterlike Symbols stay in the table, which is looked up
+first.
+
+### Code
+
+Two passes over tree construction (-404 B) and the tokenizer (-500 B) found that brotli makes short regular repeats
+and compare chains nearly free, so merging near-identical branches or dispatching from a table mostly did not pay.
+Deleting irregular logic did: checks no input can reach (proved with trap builds and fuzzing), branches the next
+state repeats, and moving out of line a large sequence that Zena had inlined at dozens of sites (`err` at 74,
+`insertHtml` at about 45). Zena inlines every straight-line helper at every call site; only a helper with control flow
+stays a call.
+
+### Build
+
+`wasm-opt` skips memory packing (-243 B): splitting the tables at zero runs saves raw bytes, but each segment's
+header costs more under brotli than the zeros it drops. It always inlines functions of up to 5 bytes, against -Oz's 2
+(-39 B, and -45 B on `tokens.wasm`). Every other flag tried moved the total by -40 to +260 B, within or past the chaos
+above: `--dae-optimizing`, `--rse`, `--code-folding`, `--reorder-functions`, `--merge-similar-functions`,
+`--duplicate-function-elimination`, `--local-cse`, and one-caller inline caps of 0 to 1,000.
+
+### Rejected
+
+| Idea | Result |
+| --- | --- |
+| Slot or category table as byte planes | Worse on the tables alone (+46 B for categories). |
+| The category table's zero tail cut | +2 B: brotli already drops the zeros. |
+| Entity values' high bits in a plane of their own | +44 B against carrying them in the name separators. |
+| Entity deltas interleaved before each name | -29 B before the code passes, +26 B after. |
+| A bitmap for legacy entities instead of a value bit | Even. |
+| Adjusted SVG and MathML spellings derived from the lowercase atom and a case mask | -59 B on the table alone, before the code to apply it. Not built. |
+| Deduplicated tree construction and tokenizer branches, a table-driven `startBody` | +1 to +150 B each. |
 
 ## The committed engine
 
