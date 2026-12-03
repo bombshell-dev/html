@@ -189,17 +189,6 @@ function cr(q: i32): i32 {
   return q + 1;
 }
 
-// Appends the one character at q (a CR or CRLF pair as LF) and returns the position after it.
-function emit1(q: i32): i32 {
-  if (getU8(q) == CR) {
-    bByte(LF);
-    if (getU8(q + 1) == LF) return q + 2;
-    return q + 1;
-  }
-  bRun(q, 1);
-  return q + 1;
-}
-
 function nul(q: i32): void {
   err(E_UNEXPECTED_NULL_CHARACTER, q);
   bChar(REPLACEMENT);
@@ -472,19 +461,16 @@ function sScriptEscapedLt(p: i32): i32 {
 }
 
 // The script data double escape start (fromDouble 0) and end (1) states: letters accumulate (and are emitted) until
-// a delimiter decides whether the buffer said "script".
+// a delimiter decides whether the buffer said "script", which flips the state. The state gone on to appends the
+// delimiter, which is ordinary text to both.
 function sScriptDoubleEscape(p: i32, fromDouble: i32): i32 {
   var q = p;
   while (isAlpha(getU8(q))) q = q + 1;
   bRun(p, q - p);
   let c = getU8(q);
-  if (isWS(c) || c == SLASH || c == GT) {
-    let isScript = q - p == 6 && lower64(p, 6) == 0x747069726373;
-    let r = emit1(q);
-    if (isScript == (fromDouble == 0)) tail return sScriptDoubleEscaped(r);
-    tail return sScriptEscaped(r);
-  }
-  if (fromDouble == 1) tail return sScriptDoubleEscaped(q);
+  var double = fromDouble == 1;
+  if ((isWS(c) || c == SLASH || c == GT) && q - p == 6 && lower64(p, 6) == 0x747069726373) double = !double;
+  if (double) tail return sScriptDoubleEscaped(q);
   tail return sScriptEscaped(q);
 }
 
