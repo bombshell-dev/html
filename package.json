@@ -1,0 +1,51 @@
+{
+    "name": "@bomb.sh/html",
+    "version": "0.0.0",
+    "type": "module",
+    "license": "MIT",
+    "author": {
+        "name": "Bombshell",
+        "email": "oss@bomb.sh",
+        "url": "https://bomb.sh"
+    },
+    "homepage": "https://bomb.sh/docs/html",
+    "keywords": [
+        "cli",
+        "bombshell"
+    ],
+    "exports": {
+        ".": {
+            "import": "./dist/index.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "scripts": {
+        "dev": "bsh dev",
+        "build": "bsh build",
+        "format": "bsh format",
+        "lint": "bsh lint",
+        "test": "bsh test"
+    },
+    "devDependencies": {
+        "@bomb.sh/tools": "latest"
+    },
+    "publishConfig": {
+        "access": "public"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/bombshell-dev/html.git"
+    },
+    "devEngines": {
+        "runtime": {
+            "name": "node",
+            "version": "22.14.0",
+            "onFail": "error"
+        },
+        "packageManager": {
+            "name": "pnpm",
+            "version": "10.7.0",
+            "onFail": "error"
+        }
+    }
+}
