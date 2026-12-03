@@ -7,7 +7,7 @@
 		"parser",
 		"wasm"
 	],
-	"homepage": "https://bomb.sh/docs/ui",
+	"homepage": "https://bomb.sh/docs/html",
 	"license": "MIT",
 	"author": {
 		"name": "Bombshell",
@@ -16,7 +16,7 @@
 	},
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/bombshell-dev/ui.git"
+		"url": "git+https://github.com/bombshell-dev/html.git"
 	},
 	"type": "module",
 	"sideEffects": false,
@@ -43,29 +43,36 @@
 		"check:engine": "node scripts/engine.mjs --check",
 		"prepack": "test -f dist/wasm.mjs || { echo \"prepack: run pnpm build first\" >&2; exit 1; }",
 		"vendor": "./scripts/vendor.sh",
-		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run --config ../../vitest.config.mts --root . test/",
+		"test": "./scripts/vendor.sh && ./scripts/build.sh && vitest run test/",
 		"bench": "node scripts/bench.ts",
 		"bench:tree": "node scripts/bench-tree.ts",
-		"metrics": "node scripts/metrics.ts"
+		"metrics": "node scripts/metrics.ts",
+		"format": "bsh format",
+		"format:check": "bsh format --check",
+		"lint": "bsh lint ."
 	},
 	"devEngines": {
 		"packageManager": {
 			"name": "pnpm",
-			"version": "^10.7.0",
-			"onFail": "error"
+			"version": "10.7.0",
+			"onFail": "warn"
 		},
 		"runtime": {
 			"name": "node",
-			"version": "^22.14.0",
+			"version": "22.23.4",
 			"onFail": "error"
 		}
 	},
 	"devDependencies": {
+		"@bomb.sh/tools": "^0.8.0",
+		"@changesets/cli": "^3.0.3",
+		"@types/node": "^22.20.0",
 		"binaryen": "131.0.0-nightly.20260721",
 		"esbuild": "0.28.2",
 		"htmlparser2": "12.0.0",
 		"node-html-parser": "9.0.7",
 		"parse5": "8.1.1",
-		"ultrahtml": "1.7.0"
+		"ultrahtml": "1.7.0",
+		"vitest": "5.0.5"
 	}
 }

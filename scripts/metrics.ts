@@ -43,7 +43,8 @@ const path = (p: string): string => fileURLToPath(new URL(p, root));
 const HTML_WASM = path('build/html.wasm');
 const TOKENS_WASM = path('build/tokens.wasm');
 const INDEX = path('src/index.ts');
-const UI_DOM = path('../ui/src/dom.ts');
+// The ui suite runs @clack/ui from a checkout of bombshell-dev/ui, beside this repo unless UI_DOM names its dom.ts.
+const UI_DOM = process.env.UI_DOM ?? path('../ui/packages/ui/src/dom.ts');
 const CORPUS = new URL('vendor/corpus/', root);
 
 const SUITES = ['fragment', 'corpus', 'ui'] as const;
@@ -697,7 +698,7 @@ async function measure(): Promise<Record<string, unknown>> {
 
 async function main(): Promise<void> {
 	for (const [file, fix] of [
-		[HTML_WASM, 'Run scripts/build.sh (or `pnpm --filter @bomb.sh/html test`) first.'],
+		[HTML_WASM, 'Run scripts/build.sh (or `pnpm test`) first.'],
 		[TOKENS_WASM, 'Run scripts/build.sh first.'],
 	] as const) {
 		if (!existsSync(file)) throw new MissingInputError(file, fix);

@@ -8,16 +8,16 @@ measurements behind the engine as it stands; this page is the instrument.
 ## Run it
 
 ```sh
-pnpm --filter @bomb.sh/html metrics                     # size, speed and the comparison parsers, about 50 s
-pnpm --filter @bomb.sh/html metrics --only size         # size alone, about 1 s
-pnpm --filter @bomb.sh/html metrics --compare HEAD      # A/B against the last commit, about 40 s
+pnpm metrics                    # size, speed and the comparison parsers, about 50 s
+pnpm metrics --only size        # size alone, about 1 s
+pnpm metrics --compare HEAD     # A/B against the last commit, about 40 s
 ```
 
 The command builds nothing. It reads `build/html.wasm`, `build/tokens.wasm` and the current `src/index.ts`, so run
-`scripts/build.sh` (or `pnpm --filter @bomb.sh/html test`, which runs it) after changing the engine. The speed
+`scripts/build.sh` (or `pnpm test`, which runs it) after changing the engine. The speed
 section also needs `vendor/corpus`, which `scripts/corpus.sh` fetches and the test script vendors.
 
-The readable report goes to stderr and a JSON object to stdout, so `pnpm -s --filter @bomb.sh/html metrics >
+The readable report goes to stderr and a JSON object to stdout, so `pnpm -s metrics >
 .hillclimb/run.json` keeps both. The JSON holds every number the report prints, with times in CPU microseconds per
 operation, plus the commit, whether the tree is dirty, the load average and the fragment set's hash.
 
@@ -71,7 +71,7 @@ Every workload is a row in the report. The other aggregates are geometric means 
 | `fragment <band> parse fast` / `full` | `parse()` alone: encoding the string, the engine, copying the op log out. |
 | `corpus engine` | `html.wasm`'s exports alone on the six corpus documents (3.21 MB): UTF-8 in, op log out. |
 | `corpus e2e` | `parse()` and `replay()` on the corpus, with scripting on. Reported per pass and in MB/s. |
-| `ui <band> innerHTML` | Setting `innerHTML` on a `@clack/ui` element: the real DOM, including its own node construction. |
+| `ui <band> innerHTML` | Setting `innerHTML` on a `@clack/ui` element: the real DOM, including its own node construction. Runs only with a checkout of `bombshell-dev/ui` beside this repo, or with `UI_DOM` set to its `packages/ui/src/dom.ts`. |
 
 The sink in `scripts/metrics/worker.ts` belongs to the harness rather than the tests, so changing a test helper
 cannot move the metric.
@@ -123,7 +123,7 @@ spread, while A/A intervals stayed within about ±0.5%. Under heavier load the a
 
 1. Start from a clean tree whose `HEAD` is the last accepted state, with `scripts/build.sh` run.
 2. Make one change, rebuild if the engine changed, and run the regression gate (see [Baseline](#baseline)).
-3. Run `pnpm -s --filter @bomb.sh/html metrics --compare HEAD > .hillclimb/<id>.json`.
+3. Run `pnpm -s metrics --compare HEAD > .hillclimb/<id>.json`.
 4. Read the verdict.
    - **Size:** the `size A/B` line is exact. Any decrease is real.
    - **Speed:** read the headline row. It is a win when the whole 95% interval is below zero and the delta is at

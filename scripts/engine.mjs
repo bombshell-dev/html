@@ -12,8 +12,8 @@ import { HTML_WASM, WASM_TS, inputsHash, readHeader, sha256, zenaTag } from './p
 const root = new URL('../', import.meta.url);
 const check = process.argv.includes('--check');
 const FIX =
-	'Run `pnpm --filter @bomb.sh/html check:engine` with the pinned Zena, which rebuilds packages/html/src/wasm.ts, and commit the result.';
-const GET_ZENA = `From the repo root, \`export ZENA=$(packages/html/scripts/zena.sh)\` downloads the pinned compiler, ${zenaTag()}.`;
+	'Run `pnpm check:engine` with the pinned Zena, which rebuilds src/wasm.ts, and commit the result.';
+const GET_ZENA = `From the repo root, \`export ZENA=$(scripts/zena.sh)\` downloads the pinned compiler, ${zenaTag()}.`;
 
 function fail(message) {
 	console.error(`engine: ${message}`);

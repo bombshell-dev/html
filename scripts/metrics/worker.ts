@@ -148,6 +148,7 @@ async function engineImplementation(engine: EngineSubject): Promise<Implementati
 			if (context.parentURL === index && /(^|\/)wasm\.ts$/.test(specifier)) {
 				return { url: wasm, shortCircuit: true };
 			}
+			if (specifier === '@bomb.sh/html') return { url: index, shortCircuit: true };
 			const resolved = nextResolve(specifier, context);
 			return resolved.url === setup.realIndex ? { ...resolved, url: index } : resolved;
 		},
