@@ -201,12 +201,12 @@ function emit1(q: i32): i32 {
 }
 
 function nul(q: i32): void {
-  err(E_UNEXPECTED_NULL_CHARACTER, q - base);
+  err(E_UNEXPECTED_NULL_CHARACTER, q);
   bChar(REPLACEMENT);
 }
 
 function error(code: i32, p: i32): void {
-  err(code, p - base);
+  err(code, p);
 }
 
 function flushText(): void {

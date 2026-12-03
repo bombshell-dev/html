@@ -258,14 +258,17 @@ function drainTo(off: i32): void {
   }
 }
 
-// Records parse error code at input offset off. Offsets never decrease, so R_ERR stays sorted.
-export function err(code: i32, off: i32): void {
+// Records parse error code at address p; code 0 only merges the input-stream errors up to p. Addresses never
+// decrease, so R_ERR stays sorted. The branch also keeps the sequence out of line at the tokenizer's 70-odd errors.
+export function err(code: i32, p: i32): void {
+  let off = p - inBase;
   drainTo(off);
-  pushError(code, off);
+  if (code != 0) pushError(code, off);
 }
 
+// No address reaches MEM_LIMIT, so this one is past every input-stream error.
 export function errFinish(): void {
-  drainTo(0x7fffffff);
+  err(0, 0x7fffffff);
 }
 
 function inputError(code: i32, p: i32): void {
