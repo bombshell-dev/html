@@ -415,16 +415,15 @@ function sTextEndTag(p: i32, state: i32): i32 {
 
 function sScriptEscapeStart(p: i32): i32 {
   if (getU8(p) == DASH) {
+    if (getU8(p + 1) == DASH) tail return sScriptEscaped(p);
     bRun(p, 1);
-    if (getU8(p + 1) == DASH) {
-      bRun(p + 1, 1);
-      tail return sScriptEscapedDashDash(p + 2);
-    }
     tail return sScript(p + 1);
   }
   tail return sScript(p);
 }
 
+// The script data escaped, escaped dash and escaped dash dash states: only a '>' after two or more dashes tells the
+// dash states from the escaped state, so a run of dashes is consumed here.
 function sScriptEscaped(p: i32): i32 {
   var s = p;
   while (true) {
@@ -435,12 +434,11 @@ function sScriptEscaped(p: i32): i32 {
       tail return eof(q);
     }
     let c = getU8(q);
-    if (c == DASH) {
-      bRun(q, 1);
-      tail return sScriptEscapedDash(q + 1);
-    }
     if (c == LT) tail return sScriptEscapedLt(q + 1);
-    if (c == CR) {
+    if (c == DASH) {
+      s = dashes(q);
+      if (s < 0) tail return sScript(-s);
+    } else if (c == CR) {
       s = cr(q);
     } else {
       nul(q);
@@ -449,43 +447,17 @@ function sScriptEscaped(p: i32): i32 {
   }
 }
 
-function sScriptEscapedDash(p: i32): i32 {
-  if (p >= end) {
-    error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, p);
-    tail return eof(p);
+// Appends the run of dashes at q and returns the position after it, or, when the run is "--" or longer and a '>'
+// follows, appends that too and returns minus the position after it.
+function dashes(q: i32): i32 {
+  var r = q + 1;
+  while (getU8(r) == DASH) r = r + 1;
+  if (r - q >= 2 && getU8(r) == GT) {
+    bRun(q, r + 1 - q);
+    return -1 - r;
   }
-  let c = getU8(p);
-  if (c == DASH) {
-    bRun(p, 1);
-    tail return sScriptEscapedDashDash(p + 1);
-  }
-  if (c == LT) tail return sScriptEscapedLt(p + 1);
-  if (c == 0) {
-    nul(p);
-    tail return sScriptEscaped(p + 1);
-  }
-  tail return sScriptEscaped(emit1(p));
-}
-
-function sScriptEscapedDashDash(p: i32): i32 {
-  var q = p;
-  while (getU8(q) == DASH) q = q + 1;
-  bRun(p, q - p);
-  if (q >= end) {
-    error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, q);
-    tail return eof(q);
-  }
-  let c = getU8(q);
-  if (c == LT) tail return sScriptEscapedLt(q + 1);
-  if (c == GT) {
-    bRun(q, 1);
-    tail return sScript(q + 1);
-  }
-  if (c == 0) {
-    nul(q);
-    tail return sScriptEscaped(q + 1);
-  }
-  tail return sScriptEscaped(emit1(q));
+  bRun(q, r - q);
+  return r;
 }
 
 function sScriptEscapedLt(p: i32): i32 {
@@ -526,66 +498,20 @@ function sScriptDoubleEscaped(p: i32): i32 {
       tail return eof(q);
     }
     let c = getU8(q);
-    if (c == DASH) {
-      bRun(q, 1);
-      tail return sScriptDoubleEscapedDash(q + 1);
-    }
     if (c == LT) {
       bRun(q, 1);
       tail return sScriptDoubleEscapedLt(q + 1);
     }
-    if (c == CR) {
+    if (c == DASH) {
+      s = dashes(q);
+      if (s < 0) tail return sScript(-s);
+    } else if (c == CR) {
       s = cr(q);
     } else {
       nul(q);
       s = q + 1;
     }
   }
-}
-
-function sScriptDoubleEscapedDash(p: i32): i32 {
-  if (p >= end) {
-    error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, p);
-    tail return eof(p);
-  }
-  let c = getU8(p);
-  if (c == DASH) {
-    bRun(p, 1);
-    tail return sScriptDoubleEscapedDashDash(p + 1);
-  }
-  if (c == LT) {
-    bRun(p, 1);
-    tail return sScriptDoubleEscapedLt(p + 1);
-  }
-  if (c == 0) {
-    nul(p);
-    tail return sScriptDoubleEscaped(p + 1);
-  }
-  tail return sScriptDoubleEscaped(emit1(p));
-}
-
-function sScriptDoubleEscapedDashDash(p: i32): i32 {
-  var q = p;
-  while (getU8(q) == DASH) q = q + 1;
-  bRun(p, q - p);
-  if (q >= end) {
-    error(E_EOF_IN_SCRIPT_HTML_COMMENT_LIKE_TEXT, q);
-    tail return eof(q);
-  }
-  let c = getU8(q);
-  if (c == LT) {
-    bRun(q, 1);
-    tail return sScriptDoubleEscapedLt(q + 1);
-  }
-  if (c == GT) {
-    bRun(q, 1);
-    tail return sScript(q + 1);
-  }
-  if (c == 0) {
-    nul(q);
-    tail return sScriptDoubleEscaped(q + 1);
-  }
-  tail return sScriptDoubleEscaped(emit1(q));
 }
 
 function sScriptDoubleEscapedLt(p: i32): i32 {
