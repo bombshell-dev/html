@@ -79,9 +79,8 @@ let S_SCRIPT_ESCAPED: i32 = 6;
 // Character reference return states.
 let R_DATA: i32 = 0;
 let R_RCDATA: i32 = 1;
-let R_ATTR_DQ: i32 = 2;
-let R_ATTR_SQ: i32 = 3;
-let R_ATTR_UNQ: i32 = 4;
+let R_ATTR_UNQ: i32 = 2;
+// A quoted attribute value's return state is its quote character (DQ or SQ), both above R_ATTR_UNQ.
 
 var base: i32 = 0;
 var end: i32 = 0;
@@ -706,8 +705,7 @@ function sBeforeAttrValue(p: i32): i32 {
   let q = skipWS(p);
   bBegin();
   let c = getU8(q);
-  if (c == DQ) tail return sAttrValueDQ(q + 1);
-  if (c == SQ) tail return sAttrValueSQ(q + 1);
+  if (c == DQ || c == SQ) tail return sAttrValueQuoted(q + 1, c);
   if (c == GT) {
     error(E_MISSING_ATTRIBUTE_VALUE, q);
     tail return emitTag(q + 1);
@@ -715,22 +713,25 @@ function sBeforeAttrValue(p: i32): i32 {
   tail return sAttrValueUnquoted(q);
 }
 
-// The quoted attribute value states; table stops at the quote, '&', CR and NUL. Returns the position after the
-// closing quote, -1 at EOF, or -2 - q for a '&' at q (a tail call cannot leave a helper loop).
-function quotedValue(p: i32, table: i32, quote: i32, r: i32): i32 {
+// The attribute value (double-quoted) and (single-quoted) states; p follows the quote.
+function sAttrValueQuoted(p: i32, quote: i32): i32 {
+  var table = SCAN_DQ;
+  if (quote == SQ) table = SCAN_SQ;
   var s = p;
   while (true) {
     let q = scan(s, end, table);
     bRun(s, q - s);
-    if (q >= end) return -1;
+    if (q >= end) {
+      tail return abandon(E_EOF_IN_TAG, q);
+    }
     let c = getU8(q);
     if (c == quote) {
       attrValueDone();
-      return q + 1;
+      tail return sAfterAttrValueQuoted(q + 1);
     }
     if (c == AMP) {
-      ret = r;
-      return -2 - q;
+      ret = quote;
+      tail return sCharRef(q + 1);
     }
     if (c == CR) {
       s = cr(q);
@@ -739,20 +740,6 @@ function quotedValue(p: i32, table: i32, quote: i32, r: i32): i32 {
       s = q + 1;
     }
   }
-}
-
-function sAttrValueDQ(p: i32): i32 {
-  let q = quotedValue(p, SCAN_DQ, DQ, R_ATTR_DQ);
-  if (q >= 0) tail return sAfterAttrValueQuoted(q);
-  if (q == -1) tail return abandon(E_EOF_IN_TAG, end);
-  tail return sCharRef(-1 - q);
-}
-
-function sAttrValueSQ(p: i32): i32 {
-  let q = quotedValue(p, SCAN_SQ, SQ, R_ATTR_SQ);
-  if (q >= 0) tail return sAfterAttrValueQuoted(q);
-  if (q == -1) tail return abandon(E_EOF_IN_TAG, end);
-  tail return sCharRef(-1 - q);
 }
 
 function sAttrValueUnquoted(p: i32): i32 {
@@ -831,9 +818,8 @@ function emitTag(p: i32): i32 {
 function retTo(p: i32): i32 {
   if (ret == R_DATA) tail return sData(p);
   if (ret == R_RCDATA) tail return sRcdata(p);
-  if (ret == R_ATTR_DQ) tail return sAttrValueDQ(p);
-  if (ret == R_ATTR_SQ) tail return sAttrValueSQ(p);
-  tail return sAttrValueUnquoted(p);
+  if (ret == R_ATTR_UNQ) tail return sAttrValueUnquoted(p);
+  tail return sAttrValueQuoted(p, ret);
 }
 
 // p is just past the '&'.
@@ -850,7 +836,7 @@ function sNamedRef(p: i32): i32 {
   if (n > 0) {
     let q = p + n;
     if (getU8(q - 1) != SEMI) {
-      if (ret >= R_ATTR_DQ) {
+      if (ret >= R_ATTR_UNQ) {
         let c = getU8(q);
         if (c == EQ || isAlnum(c)) {
           bRun(p - 1, n + 1);
