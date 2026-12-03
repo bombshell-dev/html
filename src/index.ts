@@ -270,12 +270,12 @@ export function parse(html: string, options: ParseOptions = {}): OpLog {
 	// ASCII is the same bytes in both.
 	if (typeof Buffer === 'function' && ASCII.test(html)) {
 		const base = reserve(x, html.length);
-		Buffer.from(x.memory.buffer, base, html.length).write(html, 'latin1');
+		latin1View(x).write(html, base, 'latin1');
 		return run(html.length, options);
 	}
 	const cap = html.length * 3;
 	const base = reserve(x, cap);
-	const { written } = encoder.encodeInto(html, new Uint8Array(x.memory.buffer, base, cap));
+	const { written } = encoder.encodeInto(html, memoryView(x).subarray(base, base + cap));
 	return run(written, options);
 }
 
@@ -283,8 +283,27 @@ export function parse(html: string, options: ParseOptions = {}): OpLog {
 export function parseBytes(html: Uint8Array, options: ParseOptions = {}): OpLog {
 	const x = instance();
 	const base = reserve(x, html.length);
-	new Uint8Array(x.memory.buffer, base, html.length).set(html);
+	memoryView(x).set(html, base);
 	return run(html.length, options);
+}
+
+// The engine's memory as bytes, and as a Buffer for latin1 writes. Growing the memory detaches both, which empties
+// them, so each use checks.
+let memoryBytes = new Uint8Array(0);
+let memoryBuffer: Buffer | undefined;
+
+function memoryView(x: Exports): Uint8Array {
+	if (memoryBytes.length === 0) {
+		memoryBytes = new Uint8Array(x.memory.buffer);
+		memoryBuffer = undefined;
+	}
+	return memoryBytes;
+}
+
+function latin1View(x: Exports): Buffer {
+	const bytes = memoryView(x);
+	memoryBuffer ??= Buffer.from(bytes.buffer);
+	return memoryBuffer;
 }
 
 // A limit as the engine takes it: 0 for none.
@@ -295,17 +314,21 @@ function limitArg(name: keyof ParseLimits, limits: ParseLimits | undefined): num
 	return max;
 }
 
+// The input buffer's address, as the last reserve returned it.
+let inputBase = 0;
+
 // The input buffer's address for cap bytes. The engine returns 0 when it cannot hold them.
 function reserve(x: Exports, cap: number): number {
 	const base = cap > MAX_I32 ? 0 : x.inbuf(cap);
 	if (base === 0) throw new ResourceError('input');
+	inputBase = base;
 	return base;
 }
 
 // Parses the len bytes already written at the input buffer.
 function run(len: number, options: ParseOptions): OpLog {
 	const x = instance();
-	const base = x.inbuf(len);
+	const base = inputBase;
 	let context = 0;
 	let flags = 0;
 	const c = options.context;
@@ -328,9 +351,9 @@ function run(len: number, options: ParseOptions): OpLog {
 	const logLen = x.logLen();
 	const textLen = x.textEnd() - base;
 	const out = new Uint8Array(logLen + textLen);
-	const memory = x.memory.buffer;
-	out.set(new Uint8Array(memory, log, logLen));
-	out.set(new Uint8Array(memory, base, textLen), logLen);
+	const memory = memoryView(x);
+	out.set(memory.subarray(log, log + logLen));
+	out.set(memory.subarray(base, base + textLen), logLen);
 	return {
 		ops: new Int32Array(out.buffer, 0, logLen >> 2),
 		text: out.subarray(logLen),
