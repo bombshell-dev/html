@@ -47,8 +47,9 @@ engine() {
   "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@rt_*" -o "$OUT/$name.merged.wasm"
   # -Oz rather than typestrip's -O2: smaller at the same throughput for the tokenizer (docs/decisions.md).
   # No memory-packing: splitting the tables at their zero runs saves raw bytes, but each extra segment's header
-  # costs more under brotli than the zeros it drops.
-  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES $CLOSED --skip-pass=memory-packing -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
+  # costs more under brotli than the zeros it drops. Always inlining functions of up to 5 bytes (-Oz's default is 2)
+  # shrinks both engines under brotli. Of the sizes tried, 3 to 24, 5 was the smallest for both.
+  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES $CLOSED --skip-pass=memory-packing --always-inline-max-function-size=5 -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
   imports=$("$BIN/wasm-dis" "$OUT/$name.wasm" | grep -c '(import ' || true)
   if [ "$imports" != 0 ]; then
     echo "build: $OUT/$name.wasm has $imports imports" >&2
