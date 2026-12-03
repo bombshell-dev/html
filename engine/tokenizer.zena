@@ -996,25 +996,18 @@ function sBogusComment(p: i32): i32 {
   }
 }
 
+// The comment start and comment start dash states: a '>' here or after one dash closes the comment abruptly, and
+// otherwise the dash is the comment end dash state's.
 function sCommentStart(p: i32): i32 {
   let c = getU8(p);
-  if (c == DASH) {
-    if (p + 1 >= end) tail return commentEof(p + 1);
-    let d = getU8(p + 1);
-    if (d == DASH) tail return sCommentEnd(p + 2);
-    if (d == GT) {
-      error(E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, p + 1);
-      emitComment();
-      tail return sData(p + 2);
-    }
-    bRun(p, 1);
-    tail return sComment(p + 1);
-  }
-  if (c == GT) {
-    error(E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, p);
+  var g = p;
+  if (c == DASH) g = p + 1;
+  if (getU8(g) == GT) {
+    error(E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, g);
     emitComment();
-    tail return sData(p + 1);
+    tail return sData(g + 1);
   }
+  if (c == DASH) tail return sCommentEndDash(g);
   tail return sComment(p);
 }
 
@@ -1047,13 +1040,8 @@ function sCommentLt(p: i32): i32 {
   if (getU8(q) == BANG) {
     bRun(q, 1);
     q = q + 1;
-    if (getU8(q) == DASH) {
-      if (getU8(q + 1) == DASH) {
-        if (q + 2 < end && getU8(q + 2) != GT) error(E_NESTED_COMMENT, q + 2);
-        tail return sCommentEnd(q + 2);
-      }
-      tail return sCommentEndDash(q + 1);
-    }
+    // "<!--" not followed by '>' or EOF; the comment state takes the dashes from here.
+    if (getU8(q) == DASH && getU8(q + 1) == DASH && q + 2 < end && getU8(q + 2) != GT) error(E_NESTED_COMMENT, q + 2);
   }
   tail return sComment(q);
 }
@@ -1080,10 +1068,6 @@ function sCommentEnd(p: i32): i32 {
     let r = q + 1;
     if (r >= end) tail return commentEof(r);
     let d = getU8(r);
-    if (d == DASH) {
-      bRun(q - 2, 3);
-      tail return sCommentEndDash(r + 1);
-    }
     if (d == GT) {
       error(E_INCORRECTLY_CLOSED_COMMENT, r);
       emitComment();
