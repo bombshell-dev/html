@@ -103,7 +103,9 @@ const RESET = {
 
 // A constant an engine source declares, so a table here cannot drift from the code that reads it.
 const constant = (file, name) => {
-	const m = fs.readFileSync(engineFile(file), 'utf8').match(new RegExp(`^(?:export )?let ${name}: i32 = (\\d+);`, 'm'));
+	const m = fs
+		.readFileSync(engineFile(file), 'utf8')
+		.match(new RegExp(`^(?:export )?let ${name}: i32 = (\\d+);`, 'm'));
 	if (!m) throw new GeneratorError('tree.mjs', `${file} declares no ${name}`);
 	return Number(m[1]);
 };

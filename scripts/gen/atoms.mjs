@@ -115,12 +115,16 @@ const endGroups = groups(BODY_END, 24);
 // summed from the lengths, and slot -> id (u16), from hashing each hashed atom's name.
 const text = Buffer.from(ordered.map((a) => a.name).join(''), 'latin1');
 const lens = Buffer.from([0, ...ordered.map((a) => a.name.length)]);
-if (text.length >= 1 << 16) throw new GeneratorError('atoms.mjs', 'atom text overflows u16 offsets');
+if (text.length >= 1 << 16)
+	throw new GeneratorError('atoms.mjs', 'atom text overflows u16 offsets');
 const flags = Buffer.from([0, ...ordered.map((a) => a.flags)]);
 // initAtoms hashes an id when the one before it has no adjusted spelling, which makes it the unhashed spelling.
 ordered.forEach((a, i) => {
 	if (a.hashed !== (i === 0 || (ordered[i - 1].flags & 7) === 0)) {
-		throw new GeneratorError('atoms.mjs', `${a.name} breaks the hashed-id rule initAtoms relies on`);
+		throw new GeneratorError(
+			'atoms.mjs',
+			`${a.name} breaks the hashed-id rule initAtoms relies on`,
+		);
 	}
 });
 const AT_CAT = ATOM_BASE;

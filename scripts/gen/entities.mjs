@@ -159,7 +159,8 @@ function valueOrdered() {
 		else deltas.push(255, d & 255, (d >> 8) & 255, d >> 16);
 	}
 	const SLOT_BITS = 12;
-	if (order.length * 2 > 1 << SLOT_BITS) throw new GeneratorError('entities.mjs', 'hash table too full');
+	if (order.length * 2 > 1 << SLOT_BITS)
+		throw new GeneratorError('entities.mjs', 'hash table too full');
 	const NAMES = ENT_BASE + 32;
 	const DELTA = NAMES + text.length;
 	const VAL = (DELTA + deltas.length + 16 + 3) & ~3;
