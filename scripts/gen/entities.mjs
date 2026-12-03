@@ -138,8 +138,13 @@ console.info(`entities (${variant}): ${names.length} names, ${all.length} bytes 
 // the names, both in zeroed memory after the table.
 function valueOrdered() {
 	const cp = (n) => E[`&${n};`].codepoints[0];
+	// Aliases longest first: the order is free, and this one compresses best of those tried.
 	const order = names.toSorted(
-		(a, b) => cp(a) - cp(b) || value(`&${a};`, false) - value(`&${b};`, false) || byteOrder(a, b),
+		(a, b) =>
+			cp(a) - cp(b) ||
+			value(`&${a};`, false) - value(`&${b};`, false) ||
+			b.length - a.length ||
+			byteOrder(a, b),
 	);
 	const vals = order.map((n) => value(`&${n};`, legacy.has(n)));
 	const text = Buffer.concat(
