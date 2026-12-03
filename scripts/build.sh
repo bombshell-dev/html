@@ -15,7 +15,7 @@ FEATURES="--enable-exception-handling --enable-simd --enable-tail-call --enable-
 # --one-caller-inline-max-function-size keeps single-caller inlining from building functions too big for V8's
 # baseline tier. --low-memory-unused folds `p + C` into load offsets; scripts/gen/layout.mjs keeps every static
 # table above 1 KiB, so no address lives in that range.
-CLOSED="--low-memory-unused --closed-world --gufa-optimizing --one-caller-inline-max-function-size=150"
+CLOSED="--low-memory-unused --closed-world --gufa-optimizing --one-caller-inline-max-function-size=600"
 G=""
 OUT=build
 if [ -n "$NAMES" ]; then
