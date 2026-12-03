@@ -347,6 +347,30 @@ function run(len: number, options: ParseOptions): OpLog {
 const BLOCK_SHIFT = 5;
 const BLOCK = 1 << BLOCK_SHIFT;
 
+// The start of the first block that holds a non-ASCII byte, or the length when there is none.
+function asciiBlocks(bytes: Uint8Array): number {
+	const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2);
+	const full = bytes.length >> BLOCK_SHIFT;
+	for (let k = 0; k < full; k++) {
+		const w = k * (BLOCK / 4);
+		if (
+			(words[w]! |
+				words[w + 1]! |
+				words[w + 2]! |
+				words[w + 3]! |
+				words[w + 4]! |
+				words[w + 5]! |
+				words[w + 6]! |
+				words[w + 7]!) &
+			0x80808080
+		)
+			return k << BLOCK_SHIFT;
+	}
+	for (let j = full << BLOCK_SHIFT; j < bytes.length; j++)
+		if (bytes[j]! & 0x80) return full << BLOCK_SHIFT;
+	return bytes.length;
+}
+
 function unitTable(bytes: Uint8Array): Int32Array {
 	const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length >> 2);
 	const full = bytes.length >> BLOCK_SHIFT;
@@ -385,30 +409,46 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 	const { ops } = log;
 	let bytes = log.text;
 	if (bytes.byteOffset & 3) bytes = bytes.slice();
-	// Decoded once. Every string then slices it: by byte offset when the text is ASCII, through the table when it
-	// is not. Text that is not valid UTF-8 falls back to decoding each string.
-	let all = '';
+	// Decoded once, in two parts split at the first block with a non-ASCII byte: the ASCII head, which strings slice
+	// by byte offset and which stays a one-byte string, and the rest, which they slice through the table. ASCII input
+	// usually has non-ASCII bytes only in the arena, after it. Text that is not valid UTF-8 falls back to decoding
+	// each string.
+	let split = bytes.length;
+	let ascii = '';
+	let rest = bytes;
+	let tail = '';
 	let table: Int32Array | null = null;
 	let whole = true;
 	try {
-		all = strictDecoder.decode(bytes);
-		if (all.length !== bytes.length) table = unitTable(bytes);
+		split = asciiBlocks(bytes);
+		ascii = strictDecoder.decode(bytes.subarray(0, split));
+		if (split < bytes.length) {
+			rest = bytes.subarray(split);
+			tail = strictDecoder.decode(rest);
+			table = unitTable(rest);
+		}
 	} catch {
 		whole = false;
 	}
-	const unit = (off: number): number => {
-		const e = table![off >> BLOCK_SHIFT]!;
-		let u = e >> 1;
-		if (e & 1) for (let j = off & ~(BLOCK - 1); j < off; j++) u += unitsOf(bytes[j]!);
-		else u += off & (BLOCK - 1);
-		return u;
-	};
+	// The table lookup is written out twice rather than called, so a string in the tail costs no more calls than
+	// one decoded whole.
 	const str = (off: number, len: number): string => {
 		if (len <= 0) return '';
 		if (!whole) return decoder.decode(bytes.subarray(off, off + len));
-		if (table === null) return all.substring(off, off + len);
-		const start = unit(off);
-		return all.substring(start, unit(off + len));
+		const end = off + len;
+		if (end <= split) return ascii.substring(off, end);
+		const b = end - split;
+		const eb = table![b >> BLOCK_SHIFT]!;
+		let ub = eb >> 1;
+		if (eb & 1) for (let j = b & ~(BLOCK - 1); j < b; j++) ub += unitsOf(rest[j]!);
+		else ub += b & (BLOCK - 1);
+		if (off < split) return ascii.substring(off) + tail.substring(0, ub);
+		const a = off - split;
+		const ea = table![a >> BLOCK_SHIFT]!;
+		let ua = ea >> 1;
+		if (ea & 1) for (let j = a & ~(BLOCK - 1); j < a; j++) ua += unitsOf(rest[j]!);
+		else ua += a & (BLOCK - 1);
+		return tail.substring(ua, ub);
 	};
 	const nodes: N[] = [sink.createRoot(log.fragment)];
 	let next = 1;
