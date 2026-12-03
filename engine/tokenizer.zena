@@ -860,28 +860,22 @@ function sNamedRef(p: i32): i32 {
 // p is just past the "&#".
 function sNumericRef(p: i32): i32 {
   var q = p;
-  var hex = false;
+  var radix = 10;
+  var digit = C_DIGIT;
   if ((getU8(q) | 32) == 120) {
-    hex = true;
+    radix = 16;
+    digit = C_HEX;
     q = q + 1;
   }
   let digits = q;
   var v = 0;
-  if (hex) {
-    while ((cls(getU8(q)) & C_HEX) != 0) {
-      let c = getU8(q);
-      var d = c - 48;
-      if (c > 57) d = (c | 32) - 87;
-      v = v * 16 + d;
-      if (v > 0x10ffff) v = 0x110000;
-      q = q + 1;
-    }
-  } else {
-    while ((cls(getU8(q)) & C_DIGIT) != 0) {
-      v = v * 10 + getU8(q) - 48;
-      if (v > 0x10ffff) v = 0x110000;
-      q = q + 1;
-    }
+  while ((cls(getU8(q)) & digit) != 0) {
+    let c = getU8(q);
+    var d = c - 48;
+    if (c > 57) d = (c | 32) - 87;
+    v = v * radix + d;
+    if (v > 0x10ffff) v = 0x110000;
+    q = q + 1;
   }
   if (q == digits) {
     error(E_ABSENCE_OF_DIGITS_IN_NUMERIC_CHARACTER_REFERENCE, q);
