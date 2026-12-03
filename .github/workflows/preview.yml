@@ -5,9 +5,9 @@ on:
   pull_request:
 
 jobs:
-  format:
+  preview:
     if: github.repository_owner == 'bombshell-dev'
-    uses: bombshell-dev/automation/.github/workflows/preview.yml@0c11c22d745695ae196865bca0d0cc177263bee9
+    uses: bombshell-dev/automation/.github/workflows/preview.yml@655ca52a65f643d8593705129155291df68287fe
     secrets: inherit
     with:
-        publish: '.'
+      publish: '.'
