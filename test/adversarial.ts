@@ -3,6 +3,7 @@
 // times them at two sizes; test/complexity.test.ts checks their growth so a reintroduced quadratic fails CI.
 
 import { collidingNames } from './collisions.ts';
+import { perCall } from './cpu.ts';
 
 export interface AdversarialCase {
 	name: string;
@@ -139,13 +140,6 @@ export interface Growth {
 export const SCALE = 8;
 const FLOOR_MS = 0.25;
 
-// The main thread's CPU time in ms: unlike wall time, it does not count the time other processes take the core.
-// Node before 23.9 lacks threadCpuUsage; the process's CPU time also counts V8's helper threads.
-const cpu = (): number => {
-	const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage();
-	return (user + system) / 1000;
-};
-
 /**
  * Times case c at n and SCALE * n in CPU time, alternating the two sizes so what load still costs (cache and memory
  * bandwidth shared with other processes) hits both, and keeps the best of up to `runs` of each. Stops early once the
@@ -160,11 +154,7 @@ export interface GrowthOptions {
 export function growth(c: AdversarialCase, { n, run, runs = 5 }: GrowthOptions): Growth {
 	const small = c.build(n);
 	const large = c.build(n * SCALE);
-	const time = (html: string): number => {
-		const t = cpu();
-		run(html, c.context);
-		return cpu() - t;
-	};
+	const time = (html: string): number => perCall(() => run(html, c.context));
 	time(small);
 	time(large);
 	let s = Infinity;

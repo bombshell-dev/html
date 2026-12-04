@@ -18,6 +18,7 @@ import {
 	type RawExports,
 	type RawRun,
 } from './engine.ts';
+import { cpu, perCall } from './cpu.ts';
 import { rng, subsetFragment, wptFragments } from './fragments.ts';
 
 const ST_MEMORY = 1;
@@ -547,11 +548,6 @@ const SLOW_NS = 400;
 const SLOW_FLOOR_MS = 4;
 
 // The main thread's CPU time in ms, so other processes on a loaded machine do not count against a parse.
-const cpu = (): number => {
-	const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage();
-	return (user + system) / 1000;
-};
-
 function timed(x: RawExports, c: FuzzCase): [RawRun, number] {
 	const t = cpu();
 	const run = rawParse(x, { html: c.input, context: c.context, flags: c.flags });
@@ -687,15 +683,10 @@ function scaleProbe(session: Session, c: FuzzCase): void {
 		const input = new Uint8Array(c.input.length * times);
 		for (let k = 0; k < times; k++) input.set(c.input, k * c.input.length);
 		const big = { ...c, input };
-		let best = Infinity;
-		let units = 1;
-		for (let k = 0; k < 3; k++) {
-			const [run, ms] = timed(x, big);
-			if (run.status !== 0) return 0;
-			units = work(big, run);
-			best = Math.min(best, ms);
-		}
-		return Math.max(best, 0.05) / units;
+		const [run] = timed(x, big);
+		if (run.status !== 0) return 0;
+		const units = work(big, run);
+		return perCall(() => rawParse(x, { html: big.input, context: big.context, flags: big.flags })) / units;
 	};
 	session.stats.scaleProbes++;
 	const small = rate(m);
