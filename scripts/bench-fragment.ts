@@ -3,7 +3,7 @@
 // and parse5's parseFragment, medians of alternating rounds. Also the cost of a bail. Usage:
 // node scripts/bench-fragment.ts [rounds]
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import { parse, replay } from '../src/index.ts';
+import { parse, replay } from '../src/engine.ts';
 import { PlainSink } from '../test/dom.ts';
 import { parseInDiv, FULL, rng, subsetFragment } from '../test/fragments.ts';
 

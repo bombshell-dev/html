@@ -1,7 +1,7 @@
 # Op log format
 
 `build/html.wasm` does not build a tree. Tree construction appends operations to a log in linear memory, and a host
-applies them to its own nodes. `replay()` in `src/index.ts` is the reference consumer.
+applies them to its own nodes. `replay()` in `src/engine.ts`, exported from `@bomb.sh/html/log`, is the reference consumer.
 
 The log is append-only, so a later streaming parser can hand out a prefix of it while parsing continues. The
 adoption agency algorithm and foster parenting move nodes that earlier records already placed, so the log has

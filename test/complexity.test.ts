@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parse } from '../src/index.ts';
+import { parse } from '../src/engine.ts';
 import { cases, growth, SCALE } from './adversarial.ts';
 
 // Each case is timed at n and 8n and must grow well under quadratically: linear time gives about 8x, a quadratic

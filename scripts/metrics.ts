@@ -1,5 +1,5 @@
 // The size and speed metrics the engine's hillclimbs judge changes by (docs/benchmarks.md). Builds nothing: it reads
-// build/html.wasm, build/tokens.wasm and the current src/index.ts. The readable report goes to stderr, JSON to stdout.
+// build/html.wasm, build/tokens.wasm and the current src/engine.ts. The readable report goes to stderr, JSON to stdout.
 //
 //   node scripts/metrics.ts                  size, speed, and the comparison parsers
 //   node scripts/metrics.ts --only size      size alone (instant)
@@ -42,7 +42,7 @@ const root = new URL('../', import.meta.url);
 const path = (p: string): string => fileURLToPath(new URL(p, root));
 const HTML_WASM = path('build/html.wasm');
 const TOKENS_WASM = path('build/tokens.wasm');
-const INDEX = path('src/index.ts');
+const INDEX = path('src/engine.ts');
 // The ui suite runs @clack/ui from a checkout of bombshell-dev/ui, beside this repo unless UI_DOM names its dom.ts.
 const UI_DOM = process.env.UI_DOM ?? path('../ui/packages/ui/src/dom.ts');
 const CORPUS = new URL('vendor/corpus/', root);
@@ -193,7 +193,7 @@ async function sizes(): Promise<Record<string, Size | number>> {
 		'html.wasm': size(readFileSync(HTML_WASM)),
 		'tokens.wasm': size(readFileSync(TOKENS_WASM)),
 		'wasm.ts': readFileSync(path('src/wasm.ts')).length,
-		'index.ts (bundled, minified)': await wrapper(INDEX),
+		'engine.ts (bundled, minified)': await wrapper(INDEX),
 	};
 }
 
@@ -234,8 +234,8 @@ const candidateSubject = (): EngineSubject =>
 		index: read(args['candidate-index'] ?? INDEX),
 	});
 
-// A .wasm file with --compare-index or the current src/index.ts, or a git ref's committed engine: the wasm its
-// src/wasm.ts embeds, and the src/index.ts beside it.
+// A .wasm file with --compare-index or the current src/engine.ts, or a git ref's committed engine: the wasm its
+// src/wasm.ts embeds, and the src/engine.ts beside it.
 async function baseSubject(spec: string): Promise<EngineSubject> {
 	if (spec.endsWith('.wasm')) {
 		return staged({
@@ -249,12 +249,22 @@ async function baseSubject(spec: string): Promise<EngineSubject> {
 		execFileSync('git', ['show', `${spec}:./${file}`], {
 			cwd: fileURLToPath(root),
 			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
 			maxBuffer: 1 << 26,
 		});
 	const module = new URL('wasm.ts', stage);
 	writeFileSync(module, show('src/wasm.ts'));
 	const { wasmBytes } = (await import(module.href)) as { wasmBytes(): Uint8Array };
-	return staged({ slot: 'a', label: 'base', wasm: wasmBytes(), index: show('src/index.ts') });
+	return staged({ slot: 'a', label: 'base', wasm: wasmBytes(), index: engineHost(show) });
+}
+
+// The module that drives the engine: src/engine.ts, or src/index.ts before the public layers split from it.
+function engineHost(show: (file: string) => string): string {
+	try {
+		return show('src/engine.ts');
+	} catch {
+		return show('src/index.ts');
+	}
 }
 
 // ---- workloads

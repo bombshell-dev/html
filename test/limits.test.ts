@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { InvalidLimitError, LimitError, parse } from '../src/index.ts';
+import { InvalidLimitError, LimitError, parse } from '../src/engine.ts';
 import { cases } from './adversarial.ts';
 import { cappedModule, rawEngine, rawParse, sameRun } from './engine.ts';
 import { rng, subsetFragment, wptFragments } from './fragments.ts';

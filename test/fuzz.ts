@@ -8,7 +8,7 @@
 // Some iterations also check what must not change a log: a different seed, a fresh instance, a budget it stays within
 // (and one it does not, which must stop it with the budget's status), and a memory cap (status 0 or 1, never a trap).
 import { readdirSync, readFileSync } from 'node:fs';
-import { replay, type OpLog } from '../src/index.ts';
+import { replay, type OpLog } from '../src/engine.ts';
 import { PlainSink } from './dom.ts';
 import {
 	cappedModule,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parse, replay } from '../src/index.ts';
+import { parse, replay } from '../src/engine.ts';
 import { dump, PlainSink, type Node } from './dom.ts';
 import {
 	corpusFragments,

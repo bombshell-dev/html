@@ -1,7 +1,7 @@
 // Times every test/adversarial.ts case at two sizes and flags growth well past linear.
 // Usage: node scripts/adversarial.ts [--parse5] [--small N] [--large N] [name filter]
 import { parse as parse5, parseFragment as parse5Fragment } from 'parse5';
-import { parse } from '../src/index.ts';
+import { parse } from '../src/engine.ts';
 import { cases, type AdversarialCase } from '../test/adversarial.ts';
 
 const args = process.argv.slice(2);

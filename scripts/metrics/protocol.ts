@@ -1,6 +1,6 @@
 // What scripts/metrics.ts and its sampling workers (scripts/metrics/worker.ts) exchange.
 
-/** An engine is a build of html.wasm with the src/index.ts that drives it; a library is a comparison parser. */
+/** An engine is a build of html.wasm with the src/engine.ts that drives it; a library is a comparison parser. */
 export type Subject =
 	| { kind: 'engine'; label: string; wasm: string; index: string }
 	| { kind: 'library'; label: string; name: LibraryName };
@@ -31,7 +31,7 @@ export interface WorkerData {
 	subject: Subject;
 	bands: string[][];
 	corpus: string[];
-	/** src/index.ts as a file URL: imports of it resolve to the subject's index instead. */
+	/** src/engine.ts as a file URL: imports of it resolve to the subject's index instead. */
 	realIndex: string;
 	/** packages/ui/src/dom.ts as a file URL, when innerHTML workloads run. */
 	ui: string | null;

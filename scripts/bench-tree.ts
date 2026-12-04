@@ -2,7 +2,7 @@
 // alternating rounds. Usage: node scripts/bench-tree.ts [rounds] [wasm path]
 import { readdirSync, readFileSync } from 'node:fs';
 import { parse as parse5 } from 'parse5';
-import { parse, replay } from '../src/index.ts';
+import { parse, replay } from '../src/engine.ts';
 import { createNode, PlainSink, type Node } from '../test/dom.ts';
 
 interface Engine {
