@@ -8,6 +8,9 @@ on:
 
 jobs:
   format:
+    permissions:
+      contents: write
+      pull-requests: write
     if: github.repository_owner == 'bombshell-dev'
     uses: bombshell-dev/automation/.github/workflows/format.yml@655ca52a65f643d8593705129155291df68287fe
     secrets: inherit
