@@ -1,5 +1,5 @@
 // Run by test/memory.test.ts in its own process: caps the memory of every module compiled here, so the wrapper's
-// engine (which src/index.ts caches) runs out of memory without affecting other test files.
+// engine (which src/engine.ts caches) runs out of memory without affecting other test files.
 import { readdirSync, readFileSync } from 'node:fs';
 import { capMemory } from './engine.ts';
 
@@ -8,7 +8,7 @@ WebAssembly.Module = function (bytes: BufferSource) {
 	return new Module(capMemory(new Uint8Array(bytes as ArrayBuffer), 40));
 } as unknown as typeof WebAssembly.Module;
 
-const { parse, ResourceError } = await import('../src/index.ts');
+const { parse, ResourceError } = await import('../src/engine.ts');
 
 const root = new URL('../', import.meta.url);
 // ASCII, so the input buffer needs one byte per character and fits; the arena and the tree do not.

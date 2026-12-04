@@ -10,7 +10,7 @@ import type {
 	OpLog,
 	ParseOptions,
 	TreeSink,
-} from '../../src/index.ts';
+} from '../../src/engine.ts';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import type { EngineSubject, Prepared, Request, Sample, Workload, WorkerData } from './protocol.ts';
 

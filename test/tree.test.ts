@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { Namespace, parse, replay, type FragmentContext } from '../src/index.ts';
+import { Namespace, parse, replay, type FragmentContext } from '../src/engine.ts';
 import { dump, PlainSink, type Node } from './dom.ts';
 
 const root = new URL('../', import.meta.url);

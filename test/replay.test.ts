@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rawEngine, rawParse } from './engine.ts';
-import { parse, parseBytes, replay } from '../src/index.ts';
+import { parse, parseBytes, replay } from '../src/engine.ts';
 import { PlainSink, type Node } from './dom.ts';
 
 function tree(html: string): Node {

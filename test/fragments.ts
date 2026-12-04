@@ -1,5 +1,5 @@
 // Fragment inputs for the fast path's differential test (test/fast.test.ts) and acceptance report
-// (scripts/fast-report.ts), and a raw handle on build/html.wasm that exposes what src/index.ts hides: the fast path's
+// (scripts/fast-report.ts), and a raw handle on build/html.wasm that exposes what src/engine.ts hides: the fast path's
 // result and the log's exact bytes.
 import { readdirSync, readFileSync } from 'node:fs';
 import { parse as parse5, type DefaultTreeAdapterTypes } from 'parse5';

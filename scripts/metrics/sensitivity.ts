@@ -1,6 +1,6 @@
 // Checks that scripts/metrics.ts's A/B mode resolves known differences and finds none between identical engines,
 // under whatever load the machine has now (docs/benchmarks.md#sensitivity). Builds its variants in a temporary
-// directory from build/ and src/index.ts: the wrapper forced onto the full tree builder, html.wasm optimized with -O3
+// directory from build/ and src/engine.ts: the wrapper forced onto the full tree builder, html.wasm optimized with -O3
 // instead of -Oz, and the wrapper with a spin loop in parse() that adds about 1.2% to fragment parse() time per 0.01.
 // Usage: node scripts/metrics/sensitivity.ts [spin factors, default 0.0125 0.025 0.05]
 import { execFileSync } from 'node:child_process';
@@ -13,16 +13,16 @@ const spins = process.argv.length > 2 ? process.argv.slice(2) : ['0.0125', '0.02
 const dir = pathToFileURL(`${mkdtempSync(`${tmpdir()}/html-sensitivity-`)}/`);
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 
-/** src/index.ts no longer has the line a variant rewrites. */
+/** src/engine.ts no longer has the line a variant rewrites. */
 class VariantError extends Error {
 	constructor(anchor: string) {
 		super(
-			`src/index.ts has no ${JSON.stringify(anchor)} to rewrite; update scripts/metrics/sensitivity.ts`,
+			`src/engine.ts has no ${JSON.stringify(anchor)} to rewrite; update scripts/metrics/sensitivity.ts`,
 		);
 	}
 }
 
-const index = readFileSync(new URL('src/index.ts', root), 'utf8');
+const index = readFileSync(new URL('src/engine.ts', root), 'utf8');
 function variant(name: string, edit: { anchor: string; replacement: string }): string {
 	if (!index.includes(edit.anchor)) throw new VariantError(edit.anchor);
 	const file = new URL(`${name}.ts`, dir);

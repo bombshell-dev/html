@@ -21,7 +21,7 @@
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
-		".": "./src/index.ts",
+		".": "./src/engine.ts",
 		"./package.json": "./package.json"
 	},
 	"files": [
@@ -31,14 +31,14 @@
 		"access": "public",
 		"exports": {
 			".": {
-				"types": "./dist/index.d.mts",
-				"import": "./dist/index.mjs"
+				"types": "./dist/engine.d.mts",
+				"import": "./dist/engine.mjs"
 			},
 			"./package.json": "./package.json"
 		}
 	},
 	"scripts": {
-		"build": "pnpm run build:engine && bsh build --dts src/index.ts",
+		"build": "pnpm run build:engine && bsh build --dts src/engine.ts",
 		"build:engine": "node scripts/engine.mjs",
 		"check:engine": "node scripts/engine.mjs --check",
 		"prepack": "test -f dist/wasm.mjs || { echo \"prepack: run pnpm build first\" >&2; exit 1; }",

@@ -5,7 +5,7 @@ import {
 	type ElementNamespace,
 	type QuirksMode,
 	type TreeSink,
-} from '../src/index.ts';
+} from '../src/engine.ts';
 
 export interface Node {
 	kind: 'document' | 'fragment' | 'element' | 'text' | 'comment' | 'doctype' | 'pi';
