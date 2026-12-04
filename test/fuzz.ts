@@ -686,7 +686,10 @@ function scaleProbe(session: Session, c: FuzzCase): void {
 		const [run] = timed(x, big);
 		if (run.status !== 0) return 0;
 		const units = work(big, run);
-		return perCall(() => rawParse(x, { html: big.input, context: big.context, flags: big.flags })) / units;
+		return (
+			perCall(() => rawParse(x, { html: big.input, context: big.context, flags: big.flags })) /
+			units
+		);
 	};
 	session.stats.scaleProbes++;
 	const small = rate(m);
