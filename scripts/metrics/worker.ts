@@ -8,14 +8,14 @@ import type {
 	Attribute,
 	ElementNamespace,
 	OpLog,
-	ParseOptions,
+	EngineOptions,
 	TreeSink,
 } from '../../src/engine.ts';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import type { EngineSubject, Prepared, Request, Sample, Workload, WorkerData } from './protocol.ts';
 
 interface Html {
-	parse(html: string, options?: ParseOptions): OpLog;
+	parse(html: string, options?: EngineOptions): OpLog;
 	replay<N>(log: OpLog, sink: TreeSink<N>): N[];
 }
 
@@ -177,9 +177,9 @@ async function engineImplementation(engine: EngineSubject): Promise<Implementati
 		new Uint8Array(raw.memory.buffer, raw.scratch(), name.length).set(name);
 		return raw.atom(raw.scratch(), name.length);
 	};
-	const fragment = (w: Workload): ParseOptions =>
+	const fragment = (w: Workload): EngineOptions =>
 		w.fast ? { context: 'div' } : { context: 'div', fastPath: false };
-	const document: ParseOptions = { scripting: true };
+	const document: EngineOptions = { scripting: true };
 
 	const tree = (w: Workload, source: string): PlainNode =>
 		html.replay(

@@ -6,6 +6,7 @@ import {
 	type QuirksMode,
 	type TreeSink,
 } from '../src/engine.ts';
+import type { Node as TreeNode } from '../src/tree.ts';
 
 export interface Node {
 	kind: 'document' | 'fragment' | 'element' | 'text' | 'comment' | 'doctype' | 'pi';
@@ -143,4 +144,26 @@ export function dump(root: Node): string {
 	};
 	for (const c of root.children) walk(c, 0);
 	return lines.join('\n');
+}
+
+/** The public tree (src/tree.ts) as a test Node, so dump can print it. */
+export function fromTree(n: TreeNode): Node {
+	const out = createNode(n.type === 'processing-instruction' ? 'pi' : n.type);
+	if (n.type === 'element') {
+		out.name = n.name;
+		out.namespace = n.namespace;
+		out.attributes = n.attributes;
+		if (n.content) out.content = fromTree(n.content);
+	} else if (n.type === 'text' || n.type === 'comment') {
+		out.data = n.data;
+	} else if (n.type === 'processing-instruction') {
+		out.name = n.target;
+		out.data = n.data;
+	} else if (n.type === 'doctype') {
+		out.name = n.name;
+		out.publicId = n.publicId;
+		out.systemId = n.systemId;
+	}
+	if ('children' in n) out.children = n.children.map(fromTree);
+	return out;
 }

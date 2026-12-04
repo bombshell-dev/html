@@ -55,21 +55,25 @@ export interface FragmentContext {
 }
 
 export interface ParseOptions {
-	/** Parse a fragment in this context element instead of a document. */
-	context?: string | FragmentContext;
 	/** The scripting flag: `noscript` content is raw text when on. Defaults to off. */
 	scripting?: boolean;
-	/**
-	 * Try the fragment fast path first (docs/decisions.md), which gives the same log on the input it accepts. Off
-	 * forces the full tree builder, for testing. Defaults to on.
-	 */
-	fastPath?: boolean;
 	/**
 	 * Stops a parse that builds more than this, with a LimitError. Unlimited by default. The spec makes some input
 	 * build a tree quadratic in its size (`<p><i id=N>x</p>` repeated n times builds about n²/2 elements), so a host
 	 * parsing untrusted input sets these. A parse that stays within them gives the same log as an unlimited one.
 	 */
 	limits?: ParseLimits;
+}
+
+/** What the engine takes beyond the public options. The public layers decide context by the function called. */
+export interface EngineOptions extends ParseOptions {
+	/** Parse a fragment in this context element instead of a document. */
+	context?: string | FragmentContext;
+	/**
+	 * Try the fragment fast path first (docs/decisions.md), which gives the same log on the input it accepts. Off
+	 * forces the full tree builder, for testing. Defaults to on.
+	 */
+	fastPath?: boolean;
 }
 
 export interface ParseLimits {
@@ -264,7 +268,7 @@ function contextFlags(c: FragmentContext): number {
  * Parses an HTML document, or a fragment when `options.context` is set, into an op log. The engine compiles on the
  * first call.
  */
-export function parse(html: string, options: ParseOptions = {}): OpLog {
+export function parse(html: string, options: EngineOptions = {}): OpLog {
 	const x = instance();
 	// V8's UTF-8 encoder runs near 1 GB/s even on one-byte strings, while Buffer's latin1 write is a memcpy, and
 	// ASCII is the same bytes in both.
@@ -280,7 +284,7 @@ export function parse(html: string, options: ParseOptions = {}): OpLog {
 }
 
 /** Like parse, for input that is already UTF-8. */
-export function parseBytes(html: Uint8Array, options: ParseOptions = {}): OpLog {
+export function parseBytes(html: Uint8Array, options: EngineOptions = {}): OpLog {
 	const x = instance();
 	const base = reserve(x, html.length);
 	memoryView(x).set(html, base);
@@ -326,7 +330,7 @@ function reserve(x: Exports, cap: number): number {
 }
 
 // Parses the len bytes already written at the input buffer.
-function run(len: number, options: ParseOptions): OpLog {
+function run(len: number, options: EngineOptions): OpLog {
 	const x = instance();
 	const base = inputBase;
 	let context = 0;
@@ -573,4 +577,9 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 		}
 	}
 	return nodes;
+}
+
+/** Parses input that the public layers have gathered into one string or one UTF-8 buffer. */
+export function parseInput(input: string | Uint8Array, options: EngineOptions): OpLog {
+	return typeof input === 'string' ? parse(input, options) : parseBytes(input, options);
 }

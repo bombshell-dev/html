@@ -21,7 +21,9 @@
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
-		".": "./src/engine.ts",
+		".": "./src/index.ts",
+		"./sink": "./src/sink.ts",
+		"./log": "./src/log.ts",
 		"./package.json": "./package.json"
 	},
 	"files": [
@@ -31,14 +33,22 @@
 		"access": "public",
 		"exports": {
 			".": {
-				"types": "./dist/engine.d.mts",
-				"import": "./dist/engine.mjs"
+				"types": "./dist/index.d.mts",
+				"import": "./dist/index.mjs"
+			},
+			"./sink": {
+				"types": "./dist/sink.d.mts",
+				"import": "./dist/sink.mjs"
+			},
+			"./log": {
+				"types": "./dist/log.d.mts",
+				"import": "./dist/log.mjs"
 			},
 			"./package.json": "./package.json"
 		}
 	},
 	"scripts": {
-		"build": "pnpm run build:engine && bsh build --dts src/engine.ts",
+		"build": "pnpm run build:engine && bsh build --dts src/index.ts src/sink.ts src/log.ts",
 		"build:engine": "node scripts/engine.mjs",
 		"check:engine": "node scripts/engine.mjs --check",
 		"prepack": "test -f dist/wasm.mjs || { echo \"prepack: run pnpm build first\" >&2; exit 1; }",

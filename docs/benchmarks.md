@@ -13,7 +13,7 @@ pnpm metrics --only size        # size alone, about 1 s
 pnpm metrics --compare HEAD     # A/B against the last commit, about 40 s
 ```
 
-The command builds nothing. It reads `build/html.wasm`, `build/tokens.wasm` and the current `src/index.ts`, so run
+The command builds nothing. It reads `build/html.wasm`, `build/tokens.wasm` and the current `src/engine.ts`, so run
 `scripts/build.sh` (or `pnpm test`, which runs it) after changing the engine. The speed
 section also needs `vendor/corpus`, which `scripts/corpus.sh` fetches and the test script vendors.
 
@@ -24,8 +24,8 @@ operation, plus the commit, whether the tree is dirty, the load average and the 
 | Option | Effect |
 | --- | --- |
 | `--only size` / `--only speed` | One section. |
-| `--compare <ref>` | A/B: the committed engine at a git ref (the wasm its `src/wasm.ts` embeds, and its `src/index.ts`) against the working tree's `build/html.wasm` and `src/index.ts`. |
-| `--compare <file.wasm>` | A/B against a saved build, driven by `--compare-index <file.ts>` or the current `src/index.ts`. |
+| `--compare <ref>` | A/B: the committed engine at a git ref (the wasm its `src/wasm.ts` embeds, and its `src/engine.ts`, or `src/index.ts` before the public layers split from it) against the working tree's `build/html.wasm` and `src/index.ts`. |
+| `--compare <file.wasm>` | A/B against a saved build, driven by `--compare-index <file.ts>` or the current `src/engine.ts`. |
 | `--candidate <file.wasm>`, `--candidate-index <file.ts>` | Replace the working tree's side of an A/B. |
 | `--suite fragment\|corpus\|ui` | Run only these suites (repeatable). |
 | `--samples N`, `--lanes N` | Rounds and sampling lanes: 32 and 8 for an A/B, 32 and 2 otherwise. |
@@ -38,7 +38,7 @@ operation, plus the commit, whether the tree is dirty, the load average and the 
 ### Size
 
 The size metric is **the brotli -11 size of `build/html.wasm`**, the bytes `src/wasm.ts` embeds. The report also
-gives raw and `gzip -9n` sizes of `html.wasm` and `tokens.wasm`, the bytes of `src/wasm.ts`, and `src/index.ts`
+gives raw and `gzip -9n` sizes of `html.wasm` and `tokens.wasm`, the bytes of `src/wasm.ts`, and `src/engine.ts`
 bundled and minified with esbuild (`--bundle --minify --format=esm`, with `wasm.ts` left external). Size is exact:
 no noise, no sampling. `gzip -9n` omits the file name, so it reads a few bytes below the `gzip -9c` figures that
 `scripts/build.sh` prints.

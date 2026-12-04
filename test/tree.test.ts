@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Namespace, parse, replay, type FragmentContext } from '../src/engine.ts';
-import { dump, PlainSink, type Node } from './dom.ts';
+import * as api from '../src/index.ts';
+import { dump, fromTree, PlainSink, type Node } from './dom.ts';
 
 const root = new URL('../', import.meta.url);
 const suite = new URL('vendor/wpt/html/syntax/parsing/resources/', root);
@@ -75,6 +76,15 @@ export function treeDump(test: Case, scripting: boolean): string {
 	return dump(replay(log, new PlainSink())[0] as Node);
 }
 
+/** The same dump through the public API's default tree, which must match replaying into PlainSink. */
+function apiDump(test: Case, scripting: boolean): string {
+	const tree =
+		test.fragment === undefined
+			? api.parse(test.data, { scripting })
+			: api.parseFragment(test.data, { context: context(test.fragment), scripting });
+	return dump(fromTree(tree));
+}
+
 const files = readdirSync(suite).filter((f) => f.endsWith('.dat'));
 
 describe('WPT tree construction', () => {
@@ -89,7 +99,9 @@ describe('WPT tree construction', () => {
 					const id = `${file}#${index}${scripting ? ' script-on' : ''}`;
 					const run = baseline.has(id) ? it.fails : it;
 					run(`${id}: ${JSON.stringify(test.data)}`, () => {
-						expect(treeDump(test, scripting)).toBe(test.document);
+						const tree = treeDump(test, scripting);
+						expect(apiDump(test, scripting)).toBe(tree);
+						expect(tree).toBe(test.document);
 					});
 				}
 			});
