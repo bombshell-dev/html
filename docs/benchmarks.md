@@ -71,7 +71,7 @@ Every workload is a row in the report. The other aggregates are geometric means 
 | `fragment <band> parse fast` / `full` | `parse()` alone: encoding the string, the engine, copying the op log out. |
 | `corpus engine` | `html.wasm`'s exports alone on the six corpus documents (3.21 MB): UTF-8 in, op log out. |
 | `corpus e2e` | `parse()` and `replay()` on the corpus, with scripting on. Reported per pass and in MB/s. |
-| `ui <band> innerHTML` | Setting `innerHTML` on a `@clack/ui` element: the real DOM, including its own node construction. Runs only with a checkout of `bombshell-dev/ui` beside this repo, or with `UI_DOM` set to its `packages/ui/src/dom.ts`. |
+| `ui <band> innerHTML` | Setting `innerHTML` on a `@clack/ui` `div`: the real DOM, including its own node construction and the fast path. It runs the `@bomb.sh/html` that `@clack/ui` installs, not this working tree's engine, so `--compare` does not move it. Runs only with a checkout of `bombshell-dev/ui` beside this repo, or with `UI_DOM` set to its `packages/ui/src/dom.ts`. |
 
 The sink in `scripts/metrics/worker.ts` belongs to the harness rather than the tests, so changing a test helper
 cannot move the metric.
@@ -203,6 +203,11 @@ Speed, CPU time per operation, median of 32 rounds, with MAD/median:
 | `corpus e2e` | 35.00 ms ±4.6%, 92 MB/s |
 | `ui innerHTML` (geomean) | 59.14 µs ±0.3% |
 | `ui` 400 B / 1.4 KB / 4.2 KB `innerHTML` | 20.24 / 60.60 / 168.80 µs |
+
+The `ui` rows above set `innerHTML` on `documentElement`. Its context, `html`, never tries the fast path and wraps
+the fragment in `head` and `body`, so they measure the full builder on a different tree. The harness now uses a `div`.
+On `@bomb.sh/html` 0.1.0 and `@clack/ui`'s first `innerHTML` setter, at load 4.5: 22.41 µs geomean, 7.58 / 22.89 /
+64.94 µs per band. In one process on the 1.4 KB band, a `div` took 23.3 µs and an `html` element 26.6 µs.
 
 The speed hillclimb's target, -20%, is 12.17 µs or less on `fragment e2e fast`.
 

@@ -159,9 +159,10 @@ async function engineImplementation(engine: EngineSubject): Promise<Implementati
 	let ui: { innerHTML: string } | undefined;
 	if (setup.ui !== null) {
 		const { Document } = (await import(setup.ui)) as {
-			Document: new (notify: () => void) => { documentElement: { innerHTML: string } };
+			Document: new (notify: () => void) => { createElement(name: 'div'): { innerHTML: string } };
 		};
-		ui = new Document(() => {}).documentElement;
+		// A div, like the other fragment workloads: documentElement's context, html, never tries the fast path.
+		ui = new Document(() => {}).createElement('div');
 	}
 
 	const rawParser =
