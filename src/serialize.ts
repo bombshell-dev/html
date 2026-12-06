@@ -78,10 +78,8 @@ const VOID = new Set([
 ]);
 const RAW_TEXT = new Set(['style', 'script', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
 
-const TEXT_ESCAPE = /[&<>\u00a0]/;
-const TEXT_ESCAPE_ALL = /[&<>\u00a0]/g;
-const ATTRIBUTE_ESCAPE = /[&"<>\u00a0]/;
-const ATTRIBUTE_ESCAPE_ALL = /[&"<>\u00a0]/g;
+const TEXT_ESCAPE = /[&<>\u00a0]/g;
+const ATTRIBUTE_ESCAPE = /[&"<>\u00a0]/g;
 const ENTITY: Record<string, string> = {
 	'&': '&amp;',
 	'"': '&quot;',
@@ -89,12 +87,21 @@ const ENTITY: Record<string, string> = {
 	'>': '&gt;',
 	'\u00a0': '&nbsp;',
 };
-const entity = (c: string): string => ENTITY[c]!;
-// Most strings need no escaping; the test is cheaper than a replace that finds nothing.
-const escapeText = (s: string): string =>
-	TEXT_ESCAPE.test(s) ? s.replace(TEXT_ESCAPE_ALL, entity) : s;
-const escapeAttribute = (s: string): string =>
-	ATTRIBUTE_ESCAPE.test(s) ? s.replace(ATTRIBUTE_ESCAPE_ALL, entity) : s;
+
+// Steps through the matches of a global regex with test(), copying the text between them. A string with nothing to
+// escape costs one scan and is returned as is. Faster than replace() with a callback (docs/decisions.md).
+function escapeString(pattern: RegExp, s: string): string {
+	pattern.lastIndex = 0;
+	if (!pattern.test(s)) return s;
+	let out = '';
+	let last = 0;
+	do {
+		const i = pattern.lastIndex - 1;
+		out += s.substring(last, i) + ENTITY[s[i]!]!;
+		last = i + 1;
+	} while (pattern.test(s));
+	return out + s.substring(last);
+}
 
 function attributeName(a: SourceAttribute): string {
 	switch (a.namespace) {
@@ -173,7 +180,7 @@ function serializeNodes<N>(
 					const attributes = source.attributes(node);
 					for (let i = 0; i < attributes.length; i++) {
 						const a = attributes[i]!;
-						html += ` ${attributeName(a)}="${escapeAttribute(a.value)}"`;
+						html += ` ${attributeName(a)}="${escapeString(ATTRIBUTE_ESCAPE, a.value)}"`;
 					}
 					html += '>';
 					if (isHTML && VOID.has(name)) break;
@@ -189,7 +196,7 @@ function serializeNodes<N>(
 				}
 				case NodeType.Text: {
 					const data = source.data(node);
-					html += raw ? data : escapeText(data);
+					html += raw ? data : escapeString(TEXT_ESCAPE, data);
 					break;
 				}
 				case NodeType.Comment:

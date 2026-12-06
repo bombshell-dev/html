@@ -404,12 +404,13 @@ nodes. It replaces `parse5`'s serializer in `@clack/ui`'s `innerHTML` getter.
 
 | Decision | Measurement |
 | --- | --- |
-| **TypeScript, not the engine.** The engine cannot read a host's objects, so serializing in wasm would first copy the tree into linear memory. Building strings is what V8 already does well. | No engine import: `serialize` from `@bomb.sh/html/sink` bundles to 2,155 B minified, 1,082 B gzip, 955 B brotli, with no wasm. `parse5`'s `serialize` and `serializeOuter` bundle to 29,916 / 9,826 / 8,475 B. |
+| **TypeScript, not the engine.** The engine cannot read a host's objects, so serializing in wasm would first copy the tree into linear memory. Building strings is what V8 already does well. | No engine import: `serialize` and `serializeOuter` from `@bomb.sh/html/sink` bundle to 2,397 B minified, 1,165 B gzip, 1,034 B brotli, with no wasm. `parse5`'s `serialize` and `serializeOuter` bundle to 29,916 / 9,826 / 8,475 B. |
 | **`TreeSource` apart from `TreeSink`**, rather than one adapter for both directions as `parse5`'s `TreeAdapter` is. | esbuild, minified. A combined adapter makes the plain tree's builder a class with both halves, whose methods a bundler cannot drop: `parse` alone grows from 8,874 to 9,382 B. With both halves used, it is still 53 B larger (11,443 against 11,390). Kept apart, `parse` alone stays at 8,874 B. |
 | **Six required methods**, `type children name namespace attributes data`, and optional `content` and `prefix`. `type` returns DOM `nodeType` values, so a DOM host returns `node.nodeType`. `@clack/ui`'s `parse5` adapter implements 34 methods, 16 of them write-side stubs that throw. | |
 | **The plain tree's `nodeType` table holds number literals.** Reading `NodeType.Element` makes esbuild keep the table in bundles that never serialize. | `parse` alone: 9,130 B with the property reads, 8,874 B with literals. |
 | **An explicit stack.** The parser builds trees of any depth from untrusted input. | 200,000 nested `span`s serialize (`test/serialize.test.ts`). |
-| **A regex test before each replace.** Most strings need no escaping. | A `charCodeAt` loop that copies only from the first escape was 1.7-2.5x slower than the regex. |
+| **The `TreeSource` indirection stays.** | A walker that reads the plain tree directly, with the same escaping, was 7-10% faster: the adapter is not where the time goes. |
+| **Escaping steps through a global regex's matches with `test()`**, copying the text between them, as the `entities` package does. A string with nothing to escape costs one scan. | Against a regex test and then `replace()` with a callback, over three runs: 1.4 KB 7.81-8.10 to 6.76-6.82 µs, 4.2 KB 23.95-24.58 to 20.13-21.07 µs, corpus 2.52-2.70 to 2.23-2.34 ms. +61 B minified, +38 B brotli. `replaceAll` chains were 7-12% slower than the callback on fragments, and a `charCodeAt` loop about 2x slower. |
 
 ### Tests
 
@@ -422,19 +423,19 @@ them in place: they serialize as `<?target data?>`, as the current spec writes t
 
 ### Measurements
 
-Node 24, Apple Silicon, load 3.0, medians of 21 rounds of CPU time, the generated fragment bands of [Fragment fast
-path](#fragment-fast-path) in a `div`, and the corpus documents with scripting on:
+Node 24, Apple Silicon, load 7.7 (compare within a row), medians of 21 rounds of CPU time, the generated fragment
+bands of [Fragment fast path](#fragment-fast-path) in a `div`, and the corpus documents with scripting on:
 
 | Input | `serialize` | `parse5` over the plain tree | `parse5` over its own tree |
 | --- | --- | --- | --- |
-| 400 B | 2.14 µs | 2.07 µs | 2.64 µs |
-| 1.4 KB | 7.74 µs | 8.83 µs | 8.96 µs |
-| 4.2 KB | 23.62 µs | 26.08 µs | 26.27 µs |
-| Corpus, 6 documents | 2.32 ms | 3.40 ms | 3.31 ms |
+| 400 B | 1.93 µs | 2.05 µs | 2.62 µs |
+| 1.4 KB | 7.00 µs | 9.02 µs | 9.03 µs |
+| 4.2 KB | 21.01 µs | 26.41 µs | 26.15 µs |
+| Corpus, 6 documents | 2.22 ms | 3.56 ms | 3.33 ms |
 
-On fragments the two serializers are within 14% of each other; on documents `serialize` is 1.46x faster. A profile of
-the 1.4 KB band puts about 55% of the time in the walk and string building and 38% in escaping. The generator puts a
-character reference in about 15% of words, so many strings take the replace path.
+`serialize` is 1.06-1.29x faster than `parse5` on fragments and 1.5-1.6x on documents. Before the escaping change
+above, a profile of the 1.4 KB band put about 55% of the time in the walk and string building and 38% in escaping;
+the generator puts a character reference in about 15% of words, so many strings need it.
 
 ### Not covered
 
