@@ -1,9 +1,17 @@
 import { parseInput, replay, type EngineOptions, type ParseOptions } from './engine.ts';
 import { withInput, type AsyncInput, type Input, type SyncInput } from './input.ts';
 import type { FragmentOptions } from './shared.ts';
-import { TreeBuilder, type Document, type DocumentFragment, type Node } from './tree.ts';
+import { serializeChildren, serializeNode, type SerializeOptions } from './serialize.ts';
+import {
+	TreeBuilder,
+	treeSource,
+	type Document,
+	type DocumentFragment,
+	type Node,
+} from './tree.ts';
 
 export * from './shared.ts';
+export type { SerializeOptions } from './serialize.ts';
 export type {
 	ChildNode,
 	Comment,
@@ -41,3 +49,13 @@ export function parseFragment(
 
 const build = (html: string | Uint8Array, options: EngineOptions = {}): Node =>
 	replay(parseInput(html, options), new TreeBuilder())[0]!;
+
+/** Serializes the children of `node`, as the `innerHTML` getter does. A template serializes its contents. */
+export function serialize(node: Node, options?: SerializeOptions): string {
+	return serializeChildren(node, { ...options, source: treeSource });
+}
+
+/** Serializes `node` and its descendants, as the `outerHTML` getter does. */
+export function serializeOuter(node: Node, options?: SerializeOptions): string {
+	return serializeNode(node, { ...options, source: treeSource });
+}

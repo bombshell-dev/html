@@ -393,6 +393,54 @@ The tokenizer's string builder kept its last start offset across parses, so an e
 wrote the previous parse's offset into the log. The length is 0, so no host saw a difference, but the log depended on
 the previous parse, and the differential test caught it. `tokenize` now resets it.
 
+## Serialization
+
+`src/serialize.ts` implements [serializing HTML fragments](https://html.spec.whatwg.org/#serialising-html-fragments)
+in TypeScript, over any tree a `TreeSource<N>` reads: the read-side counterpart of `TreeSink<N>`. `@bomb.sh/html`
+exports `serialize` and `serializeOuter` for the plain tree, and `@bomb.sh/html/sink` exports them for a host's own
+nodes. It replaces `parse5`'s serializer in `@clack/ui`'s `innerHTML` getter.
+
+### Kept
+
+| Decision | Measurement |
+| --- | --- |
+| **TypeScript, not the engine.** The engine cannot read a host's objects, so serializing in wasm would first copy the tree into linear memory. Building strings is what V8 already does well. | No engine import: `serialize` from `@bomb.sh/html/sink` bundles to 2,155 B minified, 1,082 B gzip, 955 B brotli, with no wasm. `parse5`'s `serialize` and `serializeOuter` bundle to 29,916 / 9,826 / 8,475 B. |
+| **`TreeSource` apart from `TreeSink`**, rather than one adapter for both directions as `parse5`'s `TreeAdapter` is. | esbuild, minified. A combined adapter makes the plain tree's builder a class with both halves, whose methods a bundler cannot drop: `parse` alone grows from 8,874 to 9,382 B. With both halves used, it is still 53 B larger (11,443 against 11,390). Kept apart, `parse` alone stays at 8,874 B. |
+| **Six required methods**, `type children name namespace attributes data`, and optional `content` and `prefix`. `type` returns DOM `nodeType` values, so a DOM host returns `node.nodeType`. `@clack/ui`'s `parse5` adapter implements 34 methods, 16 of them write-side stubs that throw. | |
+| **The plain tree's `nodeType` table holds number literals.** Reading `NodeType.Element` makes esbuild keep the table in bundles that never serialize. | `parse` alone: 9,130 B with the property reads, 8,874 B with literals. |
+| **An explicit stack.** The parser builds trees of any depth from untrusted input. | 200,000 nested `span`s serialize (`test/serialize.test.ts`). |
+| **A regex test before each replace.** Most strings need no escaping. | A `charCodeAt` loop that copies only from the first escape was 1.7-2.5x slower than the regex. |
+
+### Tests
+
+`test/serialize.test.ts` runs `parse5`'s serializer on the same plain trees, through a read-only `parse5` adapter, so a
+difference is the serializer's, not the parser's. It covers 3,492 WPT tree-construction documents, 412 fragment cases,
+the six corpus documents and 2,000 generated fragments. Dropping `<` and `>` from attribute escaping fails three of
+those suites, and leaving `basefont` out of the void elements fails the WPT documents. `parse5` 8.1 predates
+processing instructions in HTML and skips them, so the differential runs with them removed. A round-trip test covers
+them in place: they serialize as `<?target data?>`, as the current spec writes them.
+
+### Measurements
+
+Node 24, Apple Silicon, load 3.0, medians of 21 rounds of CPU time, the generated fragment bands of [Fragment fast
+path](#fragment-fast-path) in a `div`, and the corpus documents with scripting on:
+
+| Input | `serialize` | `parse5` over the plain tree | `parse5` over its own tree |
+| --- | --- | --- | --- |
+| 400 B | 2.14 µs | 2.07 µs | 2.64 µs |
+| 1.4 KB | 7.74 µs | 8.83 µs | 8.96 µs |
+| 4.2 KB | 23.62 µs | 26.08 µs | 26.27 µs |
+| Corpus, 6 documents | 2.32 ms | 3.40 ms | 3.31 ms |
+
+On fragments the two serializers are within 14% of each other; on documents `serialize` is 1.46x faster. A profile of
+the 1.4 KB band puts about 55% of the time in the walk and string building and 38% in escaping. The generator puts a
+character reference in about 15% of words, so many strings take the replace path.
+
+### Not covered
+
+The spec also writes an element's `is` value and a `customelementregistry` attribute, which depend on custom element
+state that a `TreeSource` does not report, and serializable shadow roots. XML documents use another algorithm.
+
 ## Hardening
 
 `@clack/ui` feeds the engine untrusted markup: LLM output and web content set as `innerHTML`. This section covers what
