@@ -1,4 +1,5 @@
 import type { Attribute, ElementNamespace, QuirksMode, TreeSink } from './engine.ts';
+import type { NodeType, TreeSource } from './serialize.ts';
 
 export interface Document {
 	type: 'document';
@@ -111,3 +112,26 @@ export class TreeBuilder implements TreeSink<Node> {
 		if (this.#root?.type === 'document') this.#root.mode = mode;
 	}
 }
+
+// DOM nodeType values, as literals so a bundle that never serializes drops the table.
+const TYPE = {
+	element: 1,
+	text: 3,
+	'processing-instruction': 7,
+	comment: 8,
+	document: 9,
+	doctype: 10,
+	fragment: 11,
+} as const satisfies Record<Node['type'], NodeType>;
+
+/** The source behind `serialize` and `serializeOuter`: reads plain objects. */
+export const treeSource: TreeSource<Node> = {
+	type: (n) => TYPE[n.type],
+	children: (n) => (n as ParentNode).children,
+	name: (n) =>
+		n.type === 'processing-instruction' ? n.target : (n as Element | DocumentType).name,
+	namespace: (n) => (n as Element).namespace,
+	attributes: (n) => (n as Element).attributes,
+	data: (n) => (n as Text | Comment | ProcessingInstruction).data,
+	content: (n) => (n as Element).content ?? null,
+};

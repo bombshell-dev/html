@@ -393,6 +393,55 @@ The tokenizer's string builder kept its last start offset across parses, so an e
 wrote the previous parse's offset into the log. The length is 0, so no host saw a difference, but the log depended on
 the previous parse, and the differential test caught it. `tokenize` now resets it.
 
+## Serialization
+
+`src/serialize.ts` implements [serializing HTML fragments](https://html.spec.whatwg.org/#serialising-html-fragments)
+in TypeScript, over any tree a `TreeSource<N>` reads: the read-side counterpart of `TreeSink<N>`. `@bomb.sh/html`
+exports `serialize` and `serializeOuter` for the plain tree, and `@bomb.sh/html/sink` exports them for a host's own
+nodes. It replaces `parse5`'s serializer in `@clack/ui`'s `innerHTML` getter.
+
+### Kept
+
+| Decision | Measurement |
+| --- | --- |
+| **TypeScript, not the engine.** The engine cannot read a host's objects, so serializing in wasm would first copy the tree into linear memory. Building strings is what V8 already does well. | No engine import: `serialize` and `serializeOuter` from `@bomb.sh/html/sink` bundle to 2,397 B minified, 1,165 B gzip, 1,034 B brotli, with no wasm. `parse5`'s `serialize` and `serializeOuter` bundle to 29,916 / 9,826 / 8,475 B. |
+| **`TreeSource` apart from `TreeSink`**, rather than one adapter for both directions as `parse5`'s `TreeAdapter` is. | esbuild, minified. A combined adapter makes the plain tree's builder a class with both halves, whose methods a bundler cannot drop: `parse` alone grows from 8,874 to 9,382 B. With both halves used, it is still 53 B larger (11,443 against 11,390). Kept apart, `parse` alone stays at 8,874 B. |
+| **Six required methods**, `type children name namespace attributes data`, and optional `content` and `prefix`. `type` returns DOM `nodeType` values, so a DOM host returns `node.nodeType`. `@clack/ui`'s `parse5` adapter implements 34 methods, 16 of them write-side stubs that throw. | |
+| **The plain tree's `nodeType` table holds number literals.** Reading `NodeType.Element` makes esbuild keep the table in bundles that never serialize. | `parse` alone: 9,130 B with the property reads, 8,874 B with literals. |
+| **An explicit stack.** The parser builds trees of any depth from untrusted input. | 200,000 nested `span`s serialize (`test/serialize.test.ts`). |
+| **The `TreeSource` indirection stays.** | A walker that reads the plain tree directly, with the same escaping, was 7-10% faster: the adapter is not where the time goes. |
+| **Escaping steps through a global regex's matches with `test()`**, copying the text between them, as the `entities` package does. A string with nothing to escape costs one scan. | Against a regex test and then `replace()` with a callback, over three runs: 1.4 KB 7.81-8.10 to 6.76-6.82 µs, 4.2 KB 23.95-24.58 to 20.13-21.07 µs, corpus 2.52-2.70 to 2.23-2.34 ms. +61 B minified, +38 B brotli. `replaceAll` chains were 7-12% slower than the callback on fragments, and a `charCodeAt` loop about 2x slower. |
+
+### Tests
+
+`test/serialize.test.ts` runs `parse5`'s serializer on the same plain trees, through a read-only `parse5` adapter, so a
+difference is the serializer's, not the parser's. It covers 3,492 WPT tree-construction documents, 412 fragment cases,
+the six corpus documents and 2,000 generated fragments. Dropping `<` and `>` from attribute escaping fails three of
+those suites, and leaving `basefont` out of the void elements fails the WPT documents. `parse5` 8.1 predates
+processing instructions in HTML and skips them, so the differential runs with them removed. A round-trip test covers
+them in place: they serialize as `<?target data?>`, as the current spec writes them.
+
+### Measurements
+
+Node 24, Apple Silicon, load 7.7 (compare within a row), medians of 21 rounds of CPU time, the generated fragment
+bands of [Fragment fast path](#fragment-fast-path) in a `div`, and the corpus documents with scripting on:
+
+| Input | `serialize` | `parse5` over the plain tree | `parse5` over its own tree |
+| --- | --- | --- | --- |
+| 400 B | 1.93 µs | 2.05 µs | 2.62 µs |
+| 1.4 KB | 7.00 µs | 9.02 µs | 9.03 µs |
+| 4.2 KB | 21.01 µs | 26.41 µs | 26.15 µs |
+| Corpus, 6 documents | 2.22 ms | 3.56 ms | 3.33 ms |
+
+`serialize` is 1.06-1.29x faster than `parse5` on fragments and 1.5-1.6x on documents. Before the escaping change
+above, a profile of the 1.4 KB band put about 55% of the time in the walk and string building and 38% in escaping;
+the generator puts a character reference in about 15% of words, so many strings need it.
+
+### Not covered
+
+The spec also writes an element's `is` value and a `customelementregistry` attribute, which depend on custom element
+state that a `TreeSource` does not report, and serializable shadow roots. XML documents use another algorithm.
+
 ## Hardening
 
 `@clack/ui` feeds the engine untrusted markup: LLM output and web content set as `innerHTML`. This section covers what

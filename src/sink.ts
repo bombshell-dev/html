@@ -1,9 +1,17 @@
 import { parseInput, replay, type ParseOptions, type TreeSink } from './engine.ts';
 import { withInput, type AsyncInput, type Input, type SyncInput } from './input.ts';
+import { serializeChildren, serializeNode, type SourceOptions } from './serialize.ts';
 import type { FragmentOptions } from './shared.ts';
 
 export * from './shared.ts';
 export type { TreeSink } from './engine.ts';
+export {
+	NodeType,
+	type SerializeOptions,
+	type SourceAttribute,
+	type SourceOptions,
+	type TreeSource,
+} from './serialize.ts';
 
 // The whole input parses before the sink sees its first call, so a LimitError or ResourceError leaves the sink's
 // tree untouched. A future incremental engine may call the sink before an async input ends (docs/api-sketch.md).
@@ -32,4 +40,14 @@ export function parseFragment<N>(input: SyncInput, options: SinkFragmentOptions<
 export function parseFragment<N>(input: AsyncInput, options: SinkFragmentOptions<N>): Promise<N>;
 export function parseFragment<N>(input: Input, options: SinkFragmentOptions<N>): N | Promise<N> {
 	return withInput(input, (html) => replay(parseInput(html, options), options.sink)[0]!);
+}
+
+/** Serializes the children of `node`, read through `options.source`, as the `innerHTML` getter does. */
+export function serialize<N>(node: N, options: SourceOptions<N>): string {
+	return serializeChildren(node, options);
+}
+
+/** Serializes `node` and its descendants, read through `options.source`, as the `outerHTML` getter does. */
+export function serializeOuter<N>(node: N, options: SourceOptions<N>): string {
+	return serializeNode(node, options);
 }
