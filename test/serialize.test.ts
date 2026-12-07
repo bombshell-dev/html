@@ -158,6 +158,31 @@ describe('serialize', () => {
 		expect(inner('<plaintext>a<b>&')).toBe('<plaintext>a<b>&</plaintext>');
 	});
 
+	// An SVG style or script is foreign content: its text parses as markup, so writing it raw would let a reparse
+	// close the element early and create live elements (mutation XSS).
+	it('escapes text in SVG style and script', () => {
+		const html =
+			'<svg><style>a&lt;/style&gt;&lt;img onerror=x&gt;</style><script>&lt;b&gt;</script></svg>';
+		const out = inner(html);
+		expect(out).toBe(html);
+		expect(inner(out)).toBe(out);
+	});
+
+	it("serializes the children of the element it is given by that element's rules", () => {
+		const div = (html: string): ParentNode =>
+			parseFragment(html, { context: 'div' }).children[0] as ParentNode;
+		expect(serialize(div('<script>a<b</script>'))).toBe('a<b');
+		expect(serialize(div('<svg><style>a&lt;b</style></svg>').children[0]!)).toBe('a&lt;b');
+		const br: Element = {
+			type: 'element',
+			name: 'br',
+			namespace: Namespace.HTML,
+			attributes: [],
+			children: [{ type: 'text', data: 'x' }],
+		};
+		expect(serialize(br)).toBe('');
+	});
+
 	it('writes noscript unescaped only with scripting on', () => {
 		expect(inner('<noscript>a&lt;b</noscript>', { scripting: true })).toBe(
 			'<noscript>a&lt;b</noscript>',
@@ -171,7 +196,6 @@ describe('serialize', () => {
 		expect(inner('<br><img src=x><hr><input><wbr>')).toBe('<br><img src="x"><hr><input><wbr>');
 		expect(inner('<svg><br/><img/></svg>')).toBe('<svg></svg><br><img>');
 		expect(inner('<svg><path/><image/></svg>')).toBe('<svg><path></path><image></image></svg>');
-		expect(serialize(parseFragment('<br>', { context: 'div' }).children[0]!)).toBe('');
 	});
 
 	it('serializes template contents', () => {
