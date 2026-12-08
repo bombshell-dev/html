@@ -137,6 +137,12 @@ for (const [name, mode] of Object.entries(RESET)) {
 }
 parts.push(Buffer.from([0]));
 const bytes = Buffer.concat(parts);
-out += zenaTable({ generator: 'tree.mjs', name: 'Treedata', base: TREE_BASE, bytes, limit: TREE_END });
+out += zenaTable({
+	generator: 'tree.mjs',
+	name: 'Treedata',
+	base: TREE_BASE,
+	bytes,
+	limit: TREE_END,
+});
 fs.writeFileSync(engineFile('treedata.zena'), out);
 console.info(`tree: ${bytes.length} bytes of strings`);
