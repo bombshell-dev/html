@@ -72,5 +72,4 @@ jspm_packages/
 # @bomb.sh/html
 build/
 vendor/
-engine/hooks.zena
 .hillclimb/

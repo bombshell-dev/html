@@ -8,13 +8,10 @@ const root = new URL('../', import.meta.url);
 export const WASM_TS = new URL('src/wasm.ts', root);
 export const HTML_WASM = new URL('build/html.wasm', root);
 
-// scripts/build.sh writes engine/hooks.zena for each compile and deletes it after.
-const TRANSIENT = new Set(['hooks.zena']);
 const SCRIPTS = [
 	'scripts/build.sh',
 	'scripts/bundle.mjs',
 	'scripts/provenance.mjs',
-	'scripts/gen/hooks.mjs',
 	'scripts/gen/layout.mjs',
 ];
 
@@ -31,7 +28,6 @@ export function zenaTag() {
 export function manifest() {
 	const engine = fs
 		.readdirSync(new URL('engine/', root))
-		.filter((name) => !TRANSIENT.has(name))
 		.map((name) => `engine/${name}`);
 	const lines = [...engine, ...SCRIPTS].toSorted().map((path) => {
 		// A checkout with CRLF line endings builds the same engine, so it hashes the same.

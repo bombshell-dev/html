@@ -5,6 +5,7 @@ import {
   treeCdataAllowed,
 } from './tree.zena';
 import { fastBegin, fastText, fastStartTag, fastEndTag, fastComment, fastMarkup } from './fast.zena';
+import { Sink } from './hooks.zena';
 
 var fast: boolean = false;
 
@@ -12,47 +13,49 @@ export function routeFast(on: boolean): void {
   fast = on;
 }
 
-export function onBegin(): void {
-  if (fast) fastBegin();
-  else treeBegin();
-}
+export class TreeSink implements Sink {
+  begin(): void {
+    if (fast) fastBegin();
+    else treeBegin();
+  }
 
-export function onText(off: i32, len: i32): void {
-  if (fast) fastText(off, len);
-  else treeText(off, len);
-}
+  text(off: i32, len: i32): void {
+    if (fast) fastText(off, len);
+    else treeText(off, len);
+  }
 
-export function onStartTag(): i32 {
-  if (fast) return fastStartTag();
-  return treeStartTag();
-}
+  startTag(): i32 {
+    if (fast) return fastStartTag();
+    return treeStartTag();
+  }
 
-export function onEndTag(): i32 {
-  if (fast) return fastEndTag();
-  return treeEndTag();
-}
+  endTag(): i32 {
+    if (fast) return fastEndTag();
+    return treeEndTag();
+  }
 
-export function onComment(): void {
-  if (fast) fastComment();
-  else treeComment();
-}
+  comment(): void {
+    if (fast) fastComment();
+    else treeComment();
+  }
 
-export function onDoctype(): void {
-  if (fast) fastMarkup();
-  else treeDoctype();
-}
+  doctype(): void {
+    if (fast) fastMarkup();
+    else treeDoctype();
+  }
 
-export function onProcessingInstruction(): void {
-  if (fast) fastMarkup();
-  else treeProcessingInstruction();
-}
+  processingInstruction(): void {
+    if (fast) fastMarkup();
+    else treeProcessingInstruction();
+  }
 
-export function onEOF(): void {
-  if (!fast) treeEOF();
-}
+  eof(): void {
+    if (!fast) treeEOF();
+  }
 
-// The fast path only builds HTML elements, where CDATA sections are bogus comments.
-export function cdataAllowed(): i32 {
-  if (fast) return 0;
-  return treeCdataAllowed();
+  // The fast path only builds HTML elements, where CDATA sections are bogus comments.
+  cdataAllowed(): i32 {
+    if (fast) return 0;
+    return treeCdataAllowed();
+  }
 }

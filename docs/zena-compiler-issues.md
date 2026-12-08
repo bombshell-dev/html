@@ -85,8 +85,9 @@ instantiation), the GC arrays that stay alive after it, and the UTF-8 overhead.
 
 - `tail return f(x)` compiles to `return_call`, including inside `while (true)` loops, and the state machine runs in
   constant stack over megabytes of input.
-- `export * from './sink-tokens.zena'` (the generated `engine/hooks.zena`) adds no trampolines: the sink's hooks
-  compile to direct calls that `wasm-opt` inlines.
+- Interface dispatch costs a null check when an engine creates one class: `engine/hooks.zena` calls the sink through
+  the `Sink` interface, and `wasm-opt --closed-world --gufa-optimizing` turns each call into a direct call and inlines
+  it. What stays at each call is a null check of the sink global.
 - Tree construction (`engine/tree.zena`, about 2,600 lines of i32 and boolean logic over linear memory) compiled
   and passed the tree-construction suite with no new workarounds. Module-level `boolean` vars, `&&`/`||`
   precedence, and recursion for "reprocess the token" all behave as in TypeScript.

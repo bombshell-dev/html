@@ -1,0 +1,59 @@
+// The tokenizer's sink seam. Each entry point installs its sink once, at instantiation: engine/main-tokens.zena the
+// token-stream sink (engine/sink-tokens.zena), engine/main-html.zena tree construction (engine/sink-tree.zena). An
+// engine creates one Sink class, so wasm-opt's closed-world analysis turns every hook call into a direct call and
+// inlines it; what stays is a null check of SINK.
+export interface Sink {
+  begin(): void;
+  text(off: i32, len: i32): void;
+  // The tag hooks return the tokenizer state to go on in, or S_STOP to stop.
+  startTag(): i32;
+  endTag(): i32;
+  comment(): void;
+  doctype(): void;
+  processingInstruction(): void;
+  eof(): void;
+  // 1 when CDATA sections are allowed (the adjusted current node is not in the HTML namespace), else 0.
+  cdataAllowed(): i32;
+}
+
+var SINK: Sink | null = null;
+
+export function useSink(sink: Sink): void {
+  SINK = sink;
+}
+
+export function onBegin(): void {
+  (SINK as Sink).begin();
+}
+
+export function onText(off: i32, len: i32): void {
+  (SINK as Sink).text(off, len);
+}
+
+export function onStartTag(): i32 {
+  return (SINK as Sink).startTag();
+}
+
+export function onEndTag(): i32 {
+  return (SINK as Sink).endTag();
+}
+
+export function onComment(): void {
+  (SINK as Sink).comment();
+}
+
+export function onDoctype(): void {
+  (SINK as Sink).doctype();
+}
+
+export function onProcessingInstruction(): void {
+  (SINK as Sink).processingInstruction();
+}
+
+export function onEOF(): void {
+  (SINK as Sink).eof();
+}
+
+export function cdataAllowed(): i32 {
+  return (SINK as Sink).cdataAllowed();
+}
