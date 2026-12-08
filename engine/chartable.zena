@@ -9,7 +9,7 @@ export let C_HEX: i32 = 16;
 export let C_TAG_STOP: i32 = 32;
 export let C_ATTR_STOP: i32 = 64;
 export let C_UNQ_STOP: i32 = 128;
-// 32-byte nibble tables (low then high) for rt.wat's scan, one per stop set.
+// 32-byte nibble tables (low then high) for scan (engine/token.zena), one per stop set.
 export let SCAN_DATA: i32 = 1280;
 export let SCAN_RAW: i32 = 1312;
 export let SCAN_PLAIN: i32 = 1344;

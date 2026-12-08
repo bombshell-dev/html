@@ -7,9 +7,9 @@ if [ ! -x "$ZENA" ]; then
   exit 1
 fi
 BIN=./node_modules/.bin
-# Only the features zena emits plus SIMD (rt.wat), tail calls (the tokenizer's state transitions) and exception
-# handling (rt.wat's rt_fail and rt_guard, in the legacy try/catch encoding), so wasm-opt cannot introduce features
-# engines don't ship. Every engine with WasmGC also ships all three.
+# Only the features zena emits (SIMD for engine/token.zena's scan), tail calls (the tokenizer's state transitions) and
+# exception handling (rt.wat's rt_fail and rt_guard, in the legacy try/catch encoding), so wasm-opt cannot introduce
+# features engines don't ship. Every engine with WasmGC also ships all three.
 FEATURES="--enable-exception-handling --enable-simd --enable-tail-call --enable-gc --enable-reference-types --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int"
 # The engine exports only i32 functions and memory, so --closed-world is exact and unlocks --gufa-optimizing.
 # --one-caller-inline-max-function-size keeps single-caller inlining from building functions too big for V8's

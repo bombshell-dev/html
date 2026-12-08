@@ -3,7 +3,7 @@
 // Each table is an active data segment in a small WAT module that build.sh merges into the zena output (zena
 // cannot declare one).
 export const CLASS_BASE = 1024; // chartable.mjs: 256-byte byte-class table
-export const SCAN_BASE = CLASS_BASE + 256; // chartable.mjs: 32-byte nibble tables for rt.wat's scan
+export const SCAN_BASE = CLASS_BASE + 256; // chartable.mjs: 32-byte nibble tables for scan (engine/token.zena)
 export const SCAN_END = SCAN_BASE + 640;
 export const SCRATCH_BASE = SCAN_END; // 64 bytes the host writes small inputs into (the test's last start tag)
 export const TOK_BASE = SCRATCH_BASE + 64; // 64 bytes: the token being emitted (engine/token.zena)
