@@ -1,8 +1,9 @@
 // The test engine's ABI: the tokenizer over the token-stream sink, plus probes for the atom table.
 import { tokenize as run } from './tokenizer.zena';
 import { inbuf as inbufImpl, regBase, regLen, statusOf, R_OUT, R_ERR } from './token.zena';
-import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms } from './atoms.zena';
-import { initEntities } from './entities.zena';
+import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms, loadAtoms } from './atoms.zena';
+import { initEntities, loadEntities } from './entities.zena';
+import { loadChartable } from './chartable.zena';
 import { SCRATCH } from './layout.zena';
 
 export function inbuf(cap: i32): i32 {
@@ -54,9 +55,12 @@ export function atomLen(id: i32): i32 {
   return atomLenImpl(id);
 }
 
-// Fills the tables derived from the static data, once, at instantiation: Zena runs a global's initializer in the
-// module's start function.
+// Copies the static tables into memory and fills the tables derived from them, once, at instantiation: Zena runs a
+// global's initializer in the module's start function.
 function initTables(): boolean {
+  loadChartable();
+  loadAtoms();
+  loadEntities();
   initAtoms();
   initEntities();
   return true;

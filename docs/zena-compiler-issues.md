@@ -66,6 +66,21 @@ status) at instantiation and throws it every time. Two things follow at v0.0.2-p
   `--experimental-wasm-exnref`. Before, `engine/rt.wat` supplied the failure path in the legacy encoding, which runs
   on every engine with WasmGC.
 
+## No data segments in linear memory
+
+Zena has no syntax for bytes placed in linear memory, and `array.new_data` is in the intrinsic list but not lowered.
+String literals are the workaround: on `--target core` each one is a passive data segment that the start function
+turns into a GC byte array. The literals have no `\x` escapes, so `zenaTable` (`scripts/gen/layout.mjs`) writes every
+byte as one character whose code point & 0xff is the byte, U+0100 + b for anything that is not printable ASCII or is
+`'` or `\`. `loadBytes` (`engine/mem.zena`) decodes the UTF-8 and copies each table to its address at instantiation.
+
+`loadBytes` reads with `String.getByteAt`, which the stdlib marks deprecated. `s.utf8[i]` is the suggested
+replacement, but its bounds check pulls in `IndexOutOfBoundsError` and the string literal cache (+143 B brotli) and
+returns through code that needs `--enable-multivalue`.
+
+A bytes literal that compiles to an active data segment at a given address would drop the copy (31 to 40 µs per
+instantiation), the GC arrays that stay alive after it, and the UTF-8 overhead.
+
 ## What worked that was worth checking
 
 - `tail return f(x)` compiles to `return_call`, including inside `while (true)` loops, and the state machine runs in

@@ -23,31 +23,21 @@ if [ -n "$NAMES" ]; then
 fi
 mkdir -p "$OUT"
 
-# Static tables (engine/*.wat, written by scripts/gen) are active data segments in modules that import the engine's
-# memory. --target core keeps strings (fail's Error message) in GC arrays, so the engine has no imports; the string
-# helpers and the exception tag it exports are removed after the merge.
-# engine <name> <zena entry> <data.wat>...
+# --target core keeps strings (the static tables, and fail's Error message) in GC arrays, so the engine has no imports;
+# the string helpers and the exception tag it exports are removed before optimizing.
+# engine <name> <zena entry>
 engine() {
   name=$1
   entry=$2
-  shift 2
   node scripts/gen/hooks.mjs "$name"
   "$ZENA" $G -O s build "$entry" -o "$OUT/$name.zena.wasm" --target core
   rm -f engine/hooks.zena
-  args=""
-  for w in "$@"; do
-    b=$OUT/$(basename "$w" .wat).data.wasm
-    "$BIN/wasm-as" $G "$w" -o "$b"
-    args="$args $b $(basename "$w" .wat)"
-  done
-  # shellcheck disable=SC2086
-  "$BIN/wasm-merge" $G "$OUT/$name.zena.wasm" engine $args $FEATURES -o "$OUT/$name.merged.wasm"
-  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@\$string*,__zena_exception" -o "$OUT/$name.merged.wasm"
+  "$BIN/wasm-opt" $G "$OUT/$name.zena.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@\$string*,__zena_exception" -o "$OUT/$name.exports.wasm"
   # -Oz rather than typestrip's -O2: smaller at the same throughput for the tokenizer (docs/decisions.md).
   # No memory-packing: splitting the tables at their zero runs saves raw bytes, but each extra segment's header
   # costs more under brotli than the zeros it drops. Always inlining functions of up to 5 bytes (-Oz's default is 2)
   # shrinks both engines under brotli. Of the sizes tried, 3 to 24, 5 was the smallest for both.
-  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES $CLOSED --skip-pass=memory-packing --always-inline-max-function-size=5 -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
+  "$BIN/wasm-opt" $G "$OUT/$name.exports.wasm" $FEATURES $CLOSED --skip-pass=memory-packing --always-inline-max-function-size=5 -Oz --converge --precompute-propagate --simplify-locals-nostructure -Oz --converge -o "$OUT/$name.wasm"
   imports=$("$BIN/wasm-dis" "$OUT/$name.wasm" | grep -c '(import ' || true)
   if [ "$imports" != 0 ]; then
     echo "build: $OUT/$name.wasm has $imports imports" >&2
@@ -58,6 +48,6 @@ engine() {
     "$(node -e 'const z=require("zlib");process.stdout.write(String(z.brotliCompressSync(require("fs").readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}}).length))' "$OUT/$name.wasm")"
 }
 
-engine tokens engine/main-tokens.zena engine/chartable.wat engine/atoms.wat engine/entities.wat
-engine html engine/main-html.zena engine/chartable.wat engine/atoms.wat engine/entities.wat engine/treedata.wat
+engine tokens engine/main-tokens.zena
+engine html engine/main-html.zena
 [ -n "$NAMES" ] || node scripts/bundle.mjs

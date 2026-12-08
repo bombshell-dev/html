@@ -1,5 +1,5 @@
 export default {
 	entry: ['scripts/**/*.{ts,mjs}', 'test/**/*.test.ts'],
-	// scripts/build.sh runs binaryen's wasm-as, wasm-merge and wasm-opt.
+	// scripts/build.sh runs binaryen's wasm-opt and wasm-dis.
 	ignoreDependencies: ['binaryen'],
 };

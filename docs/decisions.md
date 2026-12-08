@@ -641,6 +641,14 @@ the module is instantiated: Zena runs it in the module's start function. (These 
 function in `engine/rt.wat`.) Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
 costs nothing more.
 
+The stored tables reach memory the same way. Zena cannot declare a data segment in linear memory, so each generator
+writes its table into its Zena module as a string literal (`zenaTable` in `scripts/gen/layout.mjs`), and the same
+initializer first copies every literal to its fixed address with `loadBytes` (`engine/mem.zena`). Addresses stay
+constants, so lookups still fold them into load offsets. The tables were first active data segments in WAT modules
+that `wasm-merge` spliced into the build; the memory image at instantiation is byte-identical either way. The literals
+cost 522 B brotli in `html.wasm` and 469 B in `tokens.wasm` (8.4 KB raw: a byte outside printable ASCII is two UTF-8
+bytes), and 31 to 40 µs of CPU per instantiation for the copy.
+
 | Table | Stored | Derived at instantiation | brotli -11 |
 | --- | --- | --- | --- |
 | Atom offsets | u8 lengths (293 B compressed alone) | u16 text ends, by a prefix sum (the stored table was 687 B) | -597 B |
