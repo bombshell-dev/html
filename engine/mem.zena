@@ -87,7 +87,7 @@ export function memFill(dst: i32, byte: i32, len: i32): void {
 }
 
 // Copies the bytes a generated string literal carries to dst; n is the literal's UTF-8 length. Each byte is one
-// character whose code point & 0xff is the byte (zenaBytes in scripts/gen/layout.mjs), so its UTF-8 form is one byte
+// character whose code point & 0xff is the byte (zenaTable in scripts/gen/layout.mjs), so its UTF-8 form is one byte
 // below 0x80 and two otherwise.
 export function loadBytes(dst: i32, s: String, n: i32): void {
   var i = 0;
