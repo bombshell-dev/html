@@ -25,7 +25,7 @@ fi
 mkdir -p "$OUT"
 
 # Static tables (engine/*.wat, written by scripts/gen) are active data segments in modules that import the engine's
-# memory; engine/rt.wat supplies the instructions zena has no intrinsic for. Its exports only satisfy the zena
+# memory; engine/rt.wat supplies the parse's failure path (rt_fail, rt_guard). Its exports only satisfy the zena
 # module's "rt" imports, so they are removed after the merge.
 # engine <name> <zena entry> <data.wat>...
 engine() {

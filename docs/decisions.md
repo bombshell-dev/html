@@ -125,7 +125,7 @@ The fast path ([Fragment fast path](#fragment-fast-path)) plugs in where this se
 `engine/sink-tree.zena` routes the hooks, both builders write through `engine/oplog.zena`, and a tag hook stops the
 tokenizer by returning `S_STOP`, on which `resume` returns 1. A bail reparses from byte 0 in the same instance:
 `tokenize` lays the regions out again, and `treeBegin` resets the builder by zeroing region lengths and a few
-globals and filling `KEY`'s 3,584 index heads with one `memory.fill`.
+globals and filling `KEY`'s 3,584 index heads with `memFill`.
 
 ### Tried and rejected
 
@@ -197,7 +197,7 @@ The fixes, in commit order:
 | **html and body merges by name.** The names table marks which names the html and body elements carry (two fields per name), set up on the first merge, so a merge checks each new attribute once instead of every earlier attribute and every earlier merge. `sameAttrs` for a Noah's Ark class pairs attributes by name the same way past eight. | The merge rows above. |
 | **Counts instead of class chains.** Per stack entry, the open scope boundaries, special elements and li-stopping special elements at or below it, and the slot of the topmost HTML element at or below it, so "is one above this entry" compares two counts. Only removing a form or head element from the middle recounts the entries above it, which were all pushed after it. | Corpus 280-285 to 290-306 MB/s against chains per class (three alternating runs of 21 rounds; 334-345 MB/s before the stack changes). |
 | **Arks only past three.** Entries after the last marker join Noah's Ark classes only once there are three of them, as no class can need a removal before. A marker saves the outer count. Most documents never hash an attribute. | Corpus 290-306 to 339-348 MB/s: every `<a href>` hashed its URL. |
-| **One `memory.fill` empties the index tables.** A loop storing -1 into `KEY`'s 3,584 heads cost 1.6 µs per parse. `rt_fill` (`engine/rt.wat`) writes 0xff bytes instead. | `<b>x</b>`, parsed 200,000 times: 2.20 to 0.42 µs per parse (0.56 µs before these changes, whose loop filled 560 heads). |
+| **One fill empties the index tables.** A loop storing -1 into `KEY`'s 3,584 heads cost 1.6 µs per parse. `rt_fill` (`memory.fill` in `engine/rt.wat`) wrote 0xff bytes instead; `memFill` (`engine/mem.zena`) now does, with four `v128` stores per step. | `<b>x</b>`, parsed 200,000 times: 2.20 to 0.42 µs per parse (0.56 µs before these changes, whose loop filled 560 heads). `memFill` against `memory.fill`: +1.6% per parse, 0.52 µs; one `v128` store per step was +30%. |
 
 Net: corpus throughput within noise of before (333-347 against 321-344 MB/s, three alternating runs of 21 rounds); a
 tiny parse is faster (0.42 against 0.56 µs); `html.wasm` +3,254 B raw, +1,408 B gzip, +1,256 B brotli; `tokens.wasm`

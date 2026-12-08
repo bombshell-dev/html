@@ -7,7 +7,7 @@
 // with one mask. Node ids are creation order; id 0 is the document, or the fragment in the fragment case, where it
 // also stands in for the root html element on the stack of open elements (insertions into the root go to the
 // fragment).
-import { getU8, getI32, setI32, getI64, setI64 } from './mem.zena';
+import { getU8, getI32, setI32, getI64, setI64, memMove, memFill } from './mem.zena';
 import { sip } from './sip.zena';
 import { hxReset, hxSlots, hxFirst, hxNext, hxRec, hxInsert } from './hindex.zena';
 import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
@@ -43,12 +43,6 @@ import {
   createElement, cloneElement, addAttrsFromToken, sameAttrs, insertText,
   createMarkup, createDoctype, quirksRecord,
 } from './oplog.zena';
-
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
-
-@external("rt", "rt_fill")
-declare function memFill(dst: i32, byte: i32, len: i32): void;
 
 // parse() flags (src/index.ts mirrors these).
 export let F_SCRIPTING: i32 = 1;

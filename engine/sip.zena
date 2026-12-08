@@ -5,8 +5,10 @@
 // HashMap uses.
 import { getI64 } from './mem.zena';
 
-@external("rt", "rt_rotl")
-declare function rotl(x: i64, n: i64): i64;
+// x rotated left by n, for 0 < n < 64.
+function rotl(x: i64, n: i64): i64 {
+  return (x << n) | (x >>> (64 - n));
+}
 
 var k0: i64 = 0;
 var k1: i64 = 0;

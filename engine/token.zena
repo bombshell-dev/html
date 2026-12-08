@@ -4,15 +4,12 @@
 // input, larger ones into the arena that follows it.
 import { Memory } from 'zena:memory';
 import { v128Load, v128Const, i8x16Swizzle, i8x16Bitmask, i8x16ShrU, v128And, i8x16Ne } from 'zena:simd';
-import { getU8, setU8, getI32, setI32, divU } from './mem.zena';
+import { getU8, setU8, getI32, setI32, divU, memMove } from './mem.zena';
 import { SCAN_INPUT_ERR } from './chartable.zena';
 import { REG, DATA_END } from './layout.zena';
 import {
   E_CONTROL_CHARACTER_IN_INPUT_STREAM, E_NONCHARACTER_IN_INPUT_STREAM, E_SURROGATE_IN_INPUT_STREAM,
 } from './errors.zena';
-
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
 
 @intrinsic('i32.ctz')
 declare function ctz(x: i32): i32;

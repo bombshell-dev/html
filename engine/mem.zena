@@ -2,6 +2,8 @@
 // nullable global the start function sets, as a dropped ref.as_non_null that wasm-opt cannot remove. Only
 // ensureMemory (engine/token.zena) reads Memory.default, which is what makes zena declare the module's memory.
 
+import { v128Load, v128Store, i8x16Splat } from 'zena:simd';
+
 @intrinsic('i32.load8_u')
 export declare function getU8(ptr: i32): i32;
 
@@ -25,3 +27,61 @@ export declare function setI64(ptr: i32, value: i64): void;
 
 @intrinsic('i64.clz')
 export declare function clz64(x: i64): i64;
+
+// memmove: copies len bytes from src to dst, which may overlap, 16 bytes per step. Copies forward when dst is below
+// src and backward otherwise, so no store overwrites a byte before it is read.
+export function memMove(dst: i32, src: i32, len: i32): void {
+  if (dst <= src) {
+    var i = 0;
+    while (i + 64 <= len) {
+      let a = v128Load(src + i);
+      let b = v128Load(src + i + 16);
+      let c = v128Load(src + i + 32);
+      let d = v128Load(src + i + 48);
+      v128Store(dst + i, a);
+      v128Store(dst + i + 16, b);
+      v128Store(dst + i + 32, c);
+      v128Store(dst + i + 48, d);
+      i = i + 64;
+    }
+    while (i + 16 <= len) {
+      v128Store(dst + i, v128Load(src + i));
+      i = i + 16;
+    }
+    while (i < len) {
+      setU8(dst + i, getU8(src + i));
+      i = i + 1;
+    }
+  } else {
+    var n = len;
+    while (n >= 16) {
+      n = n - 16;
+      v128Store(dst + n, v128Load(src + n));
+    }
+    while (n > 0) {
+      n = n - 1;
+      setU8(dst + n, getU8(src + n));
+    }
+  }
+}
+
+// memset: tree construction empties its index tables with 0xff bytes, which read as -1 words.
+export function memFill(dst: i32, byte: i32, len: i32): void {
+  let v = i8x16Splat(byte);
+  var i = 0;
+  while (i + 64 <= len) {
+    v128Store(dst + i, v);
+    v128Store(dst + i + 16, v);
+    v128Store(dst + i + 32, v);
+    v128Store(dst + i + 48, v);
+    i = i + 64;
+  }
+  while (i + 16 <= len) {
+    v128Store(dst + i, v);
+    i = i + 16;
+  }
+  while (i < len) {
+    setU8(dst + i, byte);
+    i = i + 1;
+  }
+}

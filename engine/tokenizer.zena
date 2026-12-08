@@ -8,7 +8,7 @@
 // character reference, U+FFFD, a CR turned LF). Character data accumulates in the builder and is flushed as one
 // text token before any other token starts.
 import { v128Load, v128Store } from 'zena:simd';
-import { getU8, setU8, getI32, setI32, getI64 } from './mem.zena';
+import { getU8, setU8, getI32, setI32, getI64, memMove } from './mem.zena';
 import {
   CLASS, C_WS, C_UPPER, C_ALPHA, C_DIGIT, C_HEX, C_TAG_STOP, C_ATTR_STOP, C_UNQ_STOP, C1_TABLE,
   SCAN_DATA, SCAN_RAW, SCAN_PLAIN, SCAN_DQ, SCAN_SQ, SCAN_COMMENT, SCAN_BOGUS, SCAN_CDATA, SCAN_PI,
@@ -50,12 +50,9 @@ import {
   onBegin, onText, onStartTag, onEndTag, onComment, onDoctype, onProcessingInstruction, onEOF, cdataAllowed,
 } from './hooks.zena';
 
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
-
 // Copies len bytes from src to dst, which do not overlap or have dst below src. Up to 16 bytes go as one unaligned
-// v128, which writes up to 15 bytes past dst + len (the arena keeps that slack) and reads up to 15 past src + len;
-// V8 compiles memory.copy to a runtime call, which dominates for the short runs the builder appends.
+// v128, which writes up to 15 bytes past dst + len (the arena keeps that slack) and reads up to 15 past src + len.
+// Longer runs go through memMove.
 function copy(dst: i32, src: i32, len: i32): void {
   if (len <= 16) {
     v128Store(dst, v128Load(src));

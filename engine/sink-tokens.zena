@@ -7,15 +7,12 @@
 //   4 Comment, data
 //   5 DOCTYPE, name, public id, system id, force-quirks (a missing string has length -1)
 //   6 ProcessingInstruction, target, data
-import { getI32, setI32 } from './mem.zena';
+import { getI32, setI32, memMove } from './mem.zena';
 import {
   T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
   T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
 } from './layout.zena';
 import { regPush, regBase, R_OUT, R_ATTR, ATTR_SIZE, S_DATA } from './token.zena';
-
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
 
 function record(kind: i32, words: i32): i32 {
   let p = regPush(R_OUT, words * 4);

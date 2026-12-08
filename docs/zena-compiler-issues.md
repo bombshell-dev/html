@@ -41,13 +41,18 @@ either; the build has none. It costs nothing measurable here because the tokeniz
 variable in its hot path: states tail-call each other directly (`return_call`, 173 sites in the build), and the
 chains only run after a tag or a character reference.
 
-## No `i64.rotl` intrinsic, and `throw` needs an `Error` object
+## No `i64.rotl`, `memory.copy` or `memory.fill` intrinsic, and `throw` needs an `Error` object
 
-`@intrinsic('i64.rotl')` fails with `Unknown intrinsic 'i64.rotl'.` (as does `i32.gt_u`; the list is in the
-compiler's `intrinsics.zena`). SipHash rotates on every round, so `engine/rt.wat` exports `rt_rotl` and `wasm-opt`
-inlines it back to `i64.rotl`. Writing the rotate as a shift pair in Zena instead (`(x << 13) | (x >>> 51)`) compiles
-to two shifts and an or: neither the compiler nor `wasm-opt` folds it to `i64.rotl`, and V8 does not either. That made
-a parse of one tag with 200 attributes 2.7% slower; the corpus did not change.
+`@intrinsic('i64.rotl')` fails with `Unknown intrinsic 'i64.rotl'.` (the list is in the compiler's
+`intrinsics.zena`). SipHash rotates on every round, so `engine/sip.zena` writes the rotate as a shift pair
+(`(x << 13) | (x >>> 51)`). Neither the compiler nor `wasm-opt` folds it to `i64.rotl`, and V8 does not either: a
+parse of one tag with 200 attributes, which hashes every name, is 2.7% slower than with `i64.rotl` from a `.wat`
+module. The corpus did not change.
+
+`memory.copy` and `memory.fill` have no intrinsic either, and the stdlib's `Memory.copy` copies a byte at a time.
+`engine/mem.zena` writes `memMove` and `memFill` as `v128` loops, 64 bytes per step. Against the bulk-memory
+instructions they cost 143 B brotli and 1.6% on a parse of `<b>x</b>`, which fills 14 KB of index heads; a 26 MB
+document, whose regions move as they grow, did not change. Sixteen bytes per step made the small parse 30% slower.
 
 `throw` takes an instance of `Error`, a GC object. The engine needs to unwind a parse from deep in tree construction
 with an i32 status and no allocation, so `engine/rt.wat` declares a wasm tag and exports `rt_fail` (throw) and
