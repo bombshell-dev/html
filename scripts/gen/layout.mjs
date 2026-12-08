@@ -74,6 +74,9 @@ const TOKEN_FIELDS = [
 	'SYSTEM_OFF',
 	'SYSTEM_LEN',
 	'FORCE_QUIRKS',
+	// The token's source span as input offsets: from its first byte to just past its last.
+	'START',
+	'END',
 ];
 
 // Run directly, writes engine/layout.zena: the addresses the engine's own code needs.

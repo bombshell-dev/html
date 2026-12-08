@@ -442,6 +442,46 @@ the generator puts a character reference in about 15% of words, so many strings 
 The spec also writes an element's `is` value and a `customelementregistry` attribute, which depend on custom element
 state that a `TreeSource` does not report, and serializable shadow roots. XML documents use another algorithm.
 
+## Source locations
+
+`locations: true` records where each node came from ([the op log's Locations](op-log.md#locations)). Before this, a
+host that needed positions, such as `@clack/ui`'s script harness, searched the source for each node's text.
+
+### Kept
+
+| Decision | Measurement |
+| --- | --- |
+| **A table beside the log**, four words per node, rather than location fields in log records. A parse without the flag writes the same log as before, and replay reads the table only when the sink has `setLocation`. | Every WPT tree-construction input and 1,500 fuzz cases build the same tree with and without locations (`test/locations.test.ts`). |
+| **One store per token.** Each token records only its end (`T_END`). Its start is where whatever came before it ended, which tree construction tracks while locating. The tokenizer writes the start itself only where it drops source between tokens: `</>`, CDATA's delimiters, and EOF. | Keeps `flushText` and the tag states as they were in source. Storing the start in `flushText` as well measured no different, so this is for code size in the hottest states (see the next rows). |
+| **Exact text pieces instead of a text map.** While locating, the tokenizer never moves text to the arena. It emits a run of input, or one character the input does not hold (a CR made LF, U+FFFD, a character reference), as a piece of its own with its span. | No per-character work in the builder: a test for locating there cost 4-7% on every parse. |
+| **Locating work out of line.** The tokenizer, tree construction and the op log each route their locating work through one function (`textLocated`, `treeLocated`, `nodeLocated`) that has several call sites, so `wasm-opt -Oz` does not inline it. Each hot path pays one `if (locating)` and a call. | V8 inlines wasm into a caller only up to a size budget. Inlined, the locating code grew `beforeToken`, `insertText` and `pop` enough that V8 stopped inlining `beforeToken` and `htmlRules` into `emitTag`, `insertText` into `insertCharsAt` and `pop` into `start` (`--trace-wasm-inlining`). Corpus engine time against the engine before locations: +5.9% with the code inlined, +2.0% out of line. |
+| **No fast path while locating.** | The fragment fast path builds no tree to locate in. |
+
+### Cost
+
+Against the engine before locations (the sink seam of `engine/hooks.zena`), Node 24, Apple Silicon, load 4, 64 paired
+rounds, two runs:
+
+| Row | Run 1 | Run 2 |
+| --- | --- | --- |
+| `fragment e2e fast` (headline) | -0.6% [-1.6%, +0.4%] | -0.5% [-2.2%, +1.3%] |
+| `fragment parse fast` | -1.4% [-2.0%, -0.9%] | -1.5% [-2.6%, -0.5%] |
+| `fragment parse full` | -0.7% [-1.3%, -0.0%] | -1.2% [-1.9%, -0.4%] |
+| corpus engine | +0.2% [-0.6%, +1.1%] | -0.7% [-4.9%, +3.7%] |
+| corpus e2e | +0.2% [-1.0%, +1.5%] | +2.0% [-1.8%, +5.9%] |
+
+A parse without the option is no slower. The parse rows reading about 1% faster is code layout, which
+[the benchmark docs](benchmarks.md#the-ab-protocol-for-hillclimbs) put at about 1%. `html.wasm` grows from 22,829 to
+23,577 B brotli -11 (+3.3%). A bundle of `parse` grows by 771 B minified and 302 B brotli outside the wasm: the UTF-16
+conversion and replay of locations are not tree-shaken.
+
+On the engine before that seam, where the tokenizer reached its sink through a routing module, the same change cost
++1.2% to +2.9% on the headline and +2.0% to +4.9% on corpus engine, and most of that was code shape rather than work.
+With `--no-wasm-inlining` in both engines, the build with the locating code still inlined measured +0.8% `fragment
+parse fast` and +1.8% corpus engine, against +6.1% and +5.9% with inlining on. Single changes moved the inlined
+numbers by about 2% in either direction: making location records lazy, so that `newNode` returned to its old size,
+measured 1.8-2.9% slower.
+
 ## Hardening
 
 `@clack/ui` feeds the engine untrusted markup: LLM output and web content set as `innerHTML`. This section covers what

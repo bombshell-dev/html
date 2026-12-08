@@ -3,8 +3,10 @@
 // it emits the same log for the same tree. Node ids are creation order; id 0 is the root.
 import { getU8, setI32, getI32, divU, memMove } from './mem.zena';
 import { T_NAME_OFF, T_NAME_LEN, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF, T_TARGET_LEN, T_PUBLIC_OFF,
-  T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN } from './layout.zena';
-import { regPush, regBase, regLen, regSetLen, inBase, R_ATTR, R_NODE, R_OUT } from './token.zena';
+  T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_END } from './layout.zena';
+import {
+  regPush, regBase, regLen, regSetLen, inBase, inputLength, locating, tokStart, R_ATTR, R_NODE, R_LOC, R_OUT,
+} from './token.zena';
 import {
   atomCat, atomFlags, AF_SVG_ATTR_ADJ, AF_MATHML_ATTR_ADJ, AF_NS_SHIFT, K_SPECIAL, K_SCOPE, K_MATHML_SPECIAL,
   K_MATHML_TEXT_IP, K_SVG_SPECIAL, A_ANNOTATION_XML, A_ENCODING, A_TEMPLATE,
@@ -60,6 +62,15 @@ export let N_OPEN: i32 = 52;
 export let N_AFE: i32 = 56;
 
 let ATTR_WORDS: i32 = 5;
+
+// A location record in R_LOC, one per node while the parse is locating, as input offsets (-1: none): the node's
+// start and end, and for an element made from a start tag, the end of that tag and the start of the end tag that
+// closed it. A node the algorithm made without a token (an implied element, a template's contents) has none.
+let LOC_SIZE: i32 = 16;
+export let L_START: i32 = 0;
+export let L_END: i32 = 4;
+export let L_TAG_END: i32 = 8;
+export let L_END_TAG: i32 = 12;
 
 // Element-level category bits beyond the atom table's: integration points, and the bits a mirror record keeps for an
 // HTML element.
@@ -129,9 +140,112 @@ export function catOf(id: i32): i32 {
   return getI32(node(id) + N_CAT);
 }
 
+// Node id's location record. Only while locating.
+export function loc(id: i32): i32 {
+  return regBase(R_LOC) + id * LOC_SIZE;
+}
+
+// The source span of text in the arena that the next insertText takes, which the text's offset cannot give.
+var arenaStart: i32 = 0;
+var arenaEnd: i32 = 0;
+
+export function arenaSource(start: i32, end: i32): void {
+  arenaStart = start;
+  arenaEnd = end;
+}
+
+// What nodeLocated records: a new node's empty record, an element's start tag, the current token's span, a text
+// node's span, and more text appended to a text node.
+let NL_NEW: i32 = 0;
+let NL_ELEMENT: i32 = 1;
+let NL_TOKEN: i32 = 2;
+let NL_TEXT: i32 = 3;
+let NL_MORE_TEXT: i32 = 4;
+
+// Records a location while locating. One function called from every hot path that locates, so the optimizer keeps it
+// out of line: V8 inlines into a caller only up to a size budget, and growing those callers by the locating code
+// measured 3-4% slower on every parse. id is the node; a is an element's SRC_* source, or the text's offset; b is the
+// text's length. Text in the input is where its offset says; text in the arena is where arenaSource says.
+function nodeLocated(event: i32, id: i32, a: i32, b: i32): void {
+  if (event == NL_NEW) {
+    let r = regPush(R_LOC, LOC_SIZE);
+    setI32(r + L_START, -1);
+    setI32(r + L_END, -1);
+    setI32(r + L_TAG_END, -1);
+    setI32(r + L_END_TAG, -1);
+    return;
+  }
+  let l = loc(id);
+  if (event == NL_ELEMENT) {
+    // A clone starts where the element it copies does.
+    var start = -1;
+    var tagEnd = -1;
+    if (a == SRC_TOKEN) {
+      start = tokStart;
+      tagEnd = getI32(T_END);
+    } else if (a >= 0) {
+      start = getI32(loc(a) + L_START);
+      tagEnd = getI32(loc(a) + L_TAG_END);
+    }
+    setI32(l + L_START, start);
+    setI32(l + L_END, tagEnd);
+    setI32(l + L_TAG_END, tagEnd);
+    return;
+  }
+  if (event == NL_TOKEN) {
+    setI32(l + L_START, tokStart);
+    setI32(l + L_END, getI32(T_END));
+    return;
+  }
+  var end = arenaEnd;
+  if (a < inputLength()) end = a + b;
+  setI32(l + L_END, end);
+  if (event == NL_TEXT) {
+    // For text in the input, arenaStart is where the text's source starts, which includes a CRLF's CR the tokenizer
+    // dropped just before it.
+    var start = arenaStart;
+    if (a < inputLength() && (arenaStart != a - 1 || getU8(inBase + arenaStart) != 13)) start = a;
+    setI32(l + L_START, start);
+  }
+}
+
+// Extends each element that no end tag of its own ended to cover its children, once the tree is built. The adoption
+// agency can take an element off the stack of open elements while its children stay open, and it would otherwise end
+// before them. Visits every node after its children, through the mirror's links rather than a stack, from the root and from
+// each template's contents.
+export function locateChildren(): void {
+  var id = 0;
+  while (id < nodeCount) {
+    if (id == 0 || kindOf(id) == NK_FRAGMENT) coverChildren(id);
+    id = id + 1;
+  }
+}
+
+function coverChildren(root: i32): void {
+  var n = deepestFirst(root);
+  while (n != root) {
+    let p = parentOf(n);
+    let end = getI32(loc(n) + L_END);
+    if (p > 0 && getI32(loc(n) + L_START) >= 0 && getI32(loc(p) + L_START) >= 0 && getI32(loc(p) + L_END_TAG) < 0 &&
+      end > getI32(loc(p) + L_END)) {
+      setI32(loc(p) + L_END, end);
+    }
+    let next = getI32(node(n) + N_NEXT);
+    if (next >= 0) n = deepestFirst(next);
+    else n = p;
+  }
+}
+
+function deepestFirst(id: i32): i32 {
+  var n = id;
+  while (getI32(node(n) + N_FIRST) >= 0) n = getI32(node(n) + N_FIRST);
+  return n;
+}
+
 export function newNode(kind: i32, q: i32, cat: i32): i32 {
   let id = nodeCount;
   nodeCount = nodeCount + 1;
+  if (locating) nodeLocated(NL_NEW, id, 0, 0);
   let n = regPush(R_NODE, NODE_SIZE);
   setI32(n + N_LAST, -1);
   setI32(n + N_KIND, kind);
@@ -349,6 +463,7 @@ export function createElement(ns: i32, atom: i32, nameOff: i32, nameLen: i32, sr
   setI32(e + N_NLEN, nameLen);
   setI32(e + N_ATTR, logOff(p + 24));
   setI32(e + N_NATTR, n);
+  if (locating) nodeLocated(NL_ELEMENT, id, src, 0);
   if (atom == A_TEMPLATE && ns == NS_HTML) {
     let content = newNode(NK_FRAGMENT, -1, 0);
     let c = op(2);
@@ -503,6 +618,7 @@ export function insertText(parent: i32, ref: i32, off: i32, len: i32): void {
   if (ref < 0) prev = getI32(node(parent) + N_LAST);
   else prev = getI32(node(ref) + N_PREV);
   if (prev >= 0 && kindOf(prev) == NK_TEXT) {
+    if (locating) nodeLocated(NL_MORE_TEXT, prev, off, len);
     if (lastText == prev && lastTextEnd == off && lastTextLenAt + 4 == regLen(R_OUT)) {
       let l = regBase(R_OUT) + lastTextLenAt;
       setI32(l, getI32(l) + len);
@@ -519,6 +635,7 @@ export function insertText(parent: i32, ref: i32, off: i32, len: i32): void {
     return;
   }
   let t = newNode(NK_TEXT, -1, 0);
+  if (locating) nodeLocated(NL_TEXT, t, off, len);
   let p = createOp(OP_TEXT, 4, t);
   setI32(p + 8, off);
   setI32(p + 12, len);
@@ -532,6 +649,7 @@ export function insertText(parent: i32, ref: i32, off: i32, len: i32): void {
 // Creates a node (detached) for the current comment (OP_COMMENT) or processing instruction (OP_PI) token.
 export function createMarkup(kind: i32): i32 {
   let id = newNode(NK_OTHER, -1, 0);
+  if (locating) nodeLocated(NL_TOKEN, id, 0, 0);
   if (kind == OP_COMMENT) {
     let p = createOp(OP_COMMENT, 4, id);
     setI32(p + 8, getI32(T_DATA_OFF));
@@ -549,6 +667,7 @@ export function createMarkup(kind: i32): i32 {
 // Creates a doctype node (detached) for the current DOCTYPE token.
 export function createDoctype(): i32 {
   let id = newNode(NK_OTHER, 0, 0);
+  if (locating) nodeLocated(NL_TOKEN, id, 0, 0);
   let p = createOp(OP_DOCTYPE, 8, id);
   setI32(p + 8, getI32(T_NAME_OFF));
   setI32(p + 12, getI32(T_NAME_LEN));

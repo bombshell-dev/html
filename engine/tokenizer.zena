@@ -7,6 +7,16 @@
 // untransformed run, and moves to the arena on the first byte the input does not hold (a lowercased letter, a
 // character reference, U+FFFD, a CR turned LF). Character data accumulates in the builder and is flushed as one
 // text token before any other token starts.
+//
+// Each token records where it ends (T_END). Where it starts is where whatever came before it ended, which tree
+// construction tracks in T_START while locating; the tokenizer sets T_START itself only where it drops source between
+// tokens.
+//
+// A locating parse never moves text to the arena. It flushes text in pieces instead, each either a run of input or
+// one character the input does not hold, so every piece has an exact source span and tree construction can locate any
+// part of one. The tree is the same: tokens split anywhere between characters build the same tree. The text states
+// test for a locating parse only where they already leave the run they scan (a CR, a NUL, a character reference,
+// CDATA), and the builder never does.
 import { v128Load, v128Store } from 'zena:simd';
 import { getU8, setU8, getI32, setI32, getI64, memMove } from './mem.zena';
 import {
@@ -16,10 +26,10 @@ import {
 } from './chartable.zena';
 import {
   T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF,
-  T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS,
+  T_TARGET_LEN, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN, T_FORCE_QUIRKS, T_START, T_END,
 } from './layout.zena';
 import {
-  scan, scanInputErrors, err, errFinish, regPush, regBase, regClear, layout, inBase, R_ATTR, ATTR_SIZE,
+  scan, scanInputErrors, err, errFinish, regPush, regBase, regClear, layout, inBase, locating, R_ATTR, ATTR_SIZE,
   S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT, S_STOP,
 } from './token.zena';
 import { atomAt } from './atoms.zena';
@@ -188,6 +198,39 @@ function bChar(c: i32): void {
   }
 }
 
+// What textLocated does in a locating parse: emit text the input does not hold as a piece of its own (TL_SYNTH), or
+// a character reference's characters, which in text are such a piece (TL_REF), or the text before source the
+// tokenizer drops (TL_DROP).
+let TL_SYNTH: i32 = 0;
+let TL_REF: i32 = 1;
+let TL_DROP: i32 = 2;
+
+// The locating parse's work in the tokenizer. One function called from several places, so the optimizer keeps it out
+// of the hot states (engine/oplog.zena's nodeLocated says why). The characters are c1, and c2 if it is not 0, from the
+// source at address at to address to, where for TL_DROP the next token starts. A piece of input needs no span: tree
+// construction locates it by its offset.
+function textLocated(event: i32, at: i32, to: i32, c1: i32, c2: i32): void {
+  if (event == TL_DROP) {
+    flushText();
+    setI32(T_START, to - base);
+    return;
+  }
+  // A character reference in an attribute value is not text.
+  let piece = event == TL_SYNTH || ret <= R_RCDATA;
+  if (piece) {
+    flushText();
+    bs = top;
+    ba = 1;
+  }
+  bChar(c1);
+  if (c2 != 0) bChar(c2);
+  if (piece) {
+    setI32(T_START, at - base);
+    setI32(T_END, to - base);
+    flushText();
+  }
+}
+
 // A CR at q becomes LF (a CRLF pair keeps its LF, which the next run picks up); returns where to go on.
 function cr(q: i32): i32 {
   if (getU8(q + 1) != LF) bByte(LF);
@@ -199,10 +242,29 @@ function nul(q: i32): void {
   bChar(REPLACEMENT);
 }
 
+// cr and nul in text. A locating parse emits the text before a CRLF's LF, which does not continue it, rather than
+// moving it to the arena.
+function crText(q: i32): i32 {
+  if (!locating) tail return cr(q);
+  if (getU8(q + 1) != LF) textLocated(TL_SYNTH, q, q + 1, LF, 0);
+  else flushText();
+  return q + 1;
+}
+
+function nulText(q: i32): void {
+  if (!locating) {
+    nul(q);
+    return;
+  }
+  err(E_UNEXPECTED_NULL_CHARACTER, q);
+  textLocated(TL_SYNTH, q, q + 1, REPLACEMENT, 0);
+}
+
 function error(code: i32, p: i32): void {
   err(code, p);
 }
 
+// The only call to onText, so tree construction's text rules inline here.
 function flushText(): void {
   if (bl > 0) onText(bs - base, bl);
   bBegin();
@@ -241,6 +303,7 @@ export function tokenize(len: i32, state: i32, last: i32, lastLength: i32): i32 
   // alone rather than of the previous parse too.
   bs = base;
   bBegin();
+  setI32(T_START, 0);
   onBegin();
   tail return resume(state, base);
 }
@@ -264,6 +327,8 @@ function abandon(code: i32, p: i32): i32 {
 
 function eof(p: i32): i32 {
   flushText();
+  setI32(T_START, p - base);
+  setI32(T_END, p - base);
   onEOF();
   errFinish();
   return 0;
@@ -282,7 +347,7 @@ function sData(p: i32): i32 {
       tail return sCharRef(q + 1);
     }
     if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
       error(E_UNEXPECTED_NULL_CHARACTER, q);
       bRun(q, 1);
@@ -306,9 +371,9 @@ function sRcdata(p: i32): i32 {
       ret = R_RCDATA;
       tail return sCharRef(q + 1);
     } else if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -326,9 +391,9 @@ function sRawtext(p: i32): i32 {
       bRun(q, 1);
       s = q + 1;
     } else if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -351,9 +416,9 @@ function sScript(p: i32): i32 {
       bRun(q, 1);
       s = q + 1;
     } else if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -366,9 +431,9 @@ function sPlaintext(p: i32): i32 {
     bRun(s, q - s);
     if (q >= end) tail return eof(q);
     if (getU8(q) == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -424,9 +489,9 @@ function sScriptEscaped(p: i32): i32 {
       s = dashes(q);
       if (s < 0) tail return sScript(-s);
     } else if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -488,9 +553,9 @@ function sScriptDoubleEscaped(p: i32): i32 {
       s = dashes(q);
       if (s < 0) tail return sScript(-s);
     } else if (c == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
-      nul(q);
+      nulText(q);
       s = q + 1;
     }
   }
@@ -547,6 +612,7 @@ function sEndTagOpen(p: i32): i32 {
   }
   if (c == GT) {
     error(E_MISSING_END_TAG_NAME, p);
+    if (locating) textLocated(TL_DROP, 0, p + 1, 0, 0);
     tail return sData(p + 1);
   }
   error(E_INVALID_FIRST_CHARACTER_OF_TAG_NAME, p);
@@ -807,6 +873,7 @@ function sSelfClosing(p: i32): i32 {
 // Emits the current tag; p is just past its '>'. The sink names the state to go on in.
 function emitTag(p: i32): i32 {
   var state = S_DATA;
+  setI32(T_END, p - base);
   if (endTag == 0) {
     lastOff = getI32(T_NAME_OFF);
     lastLen = getI32(T_NAME_LEN);
@@ -851,8 +918,12 @@ function sNamedRef(p: i32): i32 {
       }
       error(E_MISSING_SEMICOLON_AFTER_CHARACTER_REFERENCE, q);
     }
-    bChar(entCp1);
-    if (entCp2 != 0) bChar(entCp2);
+    if (locating) {
+      textLocated(TL_REF, p - 1, q, entCp1, entCp2);
+    } else {
+      bChar(entCp1);
+      if (entCp2 != 0) bChar(entCp2);
+    }
     tail return retTo(q);
   }
   // The ambiguous ampersand state.
@@ -912,7 +983,8 @@ function sNumericRef(p: i32): i32 {
       if (r != 0) v = r;
     }
   }
-  bChar(v);
+  if (locating) textLocated(TL_REF, p - 2, q, v, 0);
+  else bChar(v);
   tail return retTo(q);
 }
 
@@ -926,7 +998,10 @@ function sMarkupDeclarationOpen(p: i32): i32 {
     tail return sDoctype(p + 7);
   }
   if ((getI64(p) & 0xffffffffffffff) == 0x5b41544144435b) {
-    if (cdataAllowed() != 0) tail return sCdata(p + 7);
+    if (cdataAllowed() != 0) {
+      if (locating) textLocated(TL_DROP, 0, p + 7, 0, 0);
+      tail return sCdata(p + 7);
+    }
     error(E_CDATA_IN_HTML_CONTENT, p + 6);
     flushText();
     bRun(p, 7);
@@ -937,16 +1012,18 @@ function sMarkupDeclarationOpen(p: i32): i32 {
   tail return sBogusComment(p);
 }
 
-function emitComment(): void {
+// Emits the comment the builder holds, which ends before address p.
+function emitComment(p: i32): void {
   setI32(T_DATA_OFF, bs - base);
   setI32(T_DATA_LEN, bl);
+  setI32(T_END, p - base);
   onComment();
   bBegin();
 }
 
 function commentEof(p: i32): i32 {
   error(E_EOF_IN_COMMENT, p);
-  emitComment();
+  emitComment(p);
   tail return eof(p);
 }
 
@@ -956,12 +1033,12 @@ function sBogusComment(p: i32): i32 {
     let q = scan(s, end, SCAN_BOGUS);
     bRun(s, q - s);
     if (q >= end) {
-      emitComment();
+      emitComment(q);
       tail return eof(q);
     }
     let c = getU8(q);
     if (c == GT) {
-      emitComment();
+      emitComment(q + 1);
       tail return sData(q + 1);
     }
     if (c == CR) {
@@ -981,7 +1058,7 @@ function sCommentStart(p: i32): i32 {
   if (c == DASH) g = p + 1;
   if (getU8(g) == GT) {
     error(E_ABRUPT_CLOSING_OF_EMPTY_COMMENT, g);
-    emitComment();
+    emitComment(g + 1);
     tail return sData(g + 1);
   }
   if (c == DASH) tail return sCommentEndDash(g);
@@ -1038,7 +1115,7 @@ function sCommentEnd(p: i32): i32 {
   if (q >= end) tail return commentEof(q);
   let c = getU8(q);
   if (c == GT) {
-    emitComment();
+    emitComment(q + 1);
     tail return sData(q + 1);
   }
   if (c == BANG) {
@@ -1047,7 +1124,7 @@ function sCommentEnd(p: i32): i32 {
     let d = getU8(r);
     if (d == GT) {
       error(E_INCORRECTLY_CLOSED_COMMENT, r);
-      emitComment();
+      emitComment(r + 1);
       tail return sData(r + 1);
     }
     bRun(q - 2, 3);
@@ -1067,12 +1144,13 @@ function sCdata(p: i32): i32 {
       tail return eof(q);
     }
     if (getU8(q) == CR) {
-      s = cr(q);
+      s = crText(q);
     } else {
       var r = q + 1;
       while (getU8(r) == RSQB) r = r + 1;
       if (r - q >= 2 && getU8(r) == GT) {
         bRun(q, r - q - 2);
+        if (locating) textLocated(TL_DROP, 0, r + 1, 0, 0);
         tail return sData(r + 1);
       }
       bRun(q, r - q);
@@ -1132,6 +1210,7 @@ function sPiData(p: i32): i32 {
     if (c == GT) {
       setI32(T_DATA_OFF, bs - base);
       setI32(T_DATA_LEN, bl);
+      setI32(T_END, q + 1 - base);
       onProcessingInstruction();
       bBegin();
       tail return sData(q + 1);
@@ -1150,15 +1229,17 @@ function sPiData(p: i32): i32 {
   }
 }
 
-function emitDoctype(quirks: i32): void {
+// Emits the DOCTYPE, which ends before address p.
+function emitDoctype(quirks: i32, p: i32): void {
   if (quirks != 0) setI32(T_FORCE_QUIRKS, 1);
+  setI32(T_END, p - base);
   onDoctype();
   bBegin();
 }
 
 function doctypeEof(p: i32): i32 {
   error(E_EOF_IN_DOCTYPE, p);
-  emitDoctype(1);
+  emitDoctype(1, p);
   tail return eof(p);
 }
 
@@ -1184,7 +1265,7 @@ function sBeforeDoctypeName(p: i32): i32 {
   if (q >= end) tail return doctypeEof(q);
   if (getU8(q) == GT) {
     error(E_MISSING_DOCTYPE_NAME, q);
-    emitDoctype(1);
+    emitDoctype(1, q + 1);
     tail return sData(q + 1);
   }
   bBegin();
@@ -1198,7 +1279,7 @@ function sBeforeDoctypeName(p: i32): i32 {
   bBegin();
   if (r >= end) tail return doctypeEof(r);
   if (getU8(r) == GT) {
-    emitDoctype(0);
+    emitDoctype(0, r + 1);
     tail return sData(r + 1);
   }
   tail return sAfterDoctypeName(r + 1);
@@ -1208,7 +1289,7 @@ function sAfterDoctypeName(p: i32): i32 {
   let q = skipWS(p);
   if (q >= end) tail return doctypeEof(q);
   if (getU8(q) == GT) {
-    emitDoctype(0);
+    emitDoctype(0, q + 1);
     tail return sData(q + 1);
   }
   let k = lower64(q, 6);
@@ -1238,7 +1319,7 @@ function sBeforeDoctypeId(p: i32, sys: i32): i32 {
   if (c == GT) {
     if (sys == 0) error(E_MISSING_DOCTYPE_PUBLIC_IDENTIFIER, q);
     else error(E_MISSING_DOCTYPE_SYSTEM_IDENTIFIER, q);
-    emitDoctype(1);
+    emitDoctype(1, q + 1);
     tail return sData(q + 1);
   }
   if (sys == 0) error(E_MISSING_QUOTE_BEFORE_DOCTYPE_PUBLIC_IDENTIFIER, q);
@@ -1281,7 +1362,7 @@ function sDoctypeId(p: i32, quote: i32, sys: i32): i32 {
       if (sys == 0) error(E_ABRUPT_DOCTYPE_PUBLIC_IDENTIFIER, q);
       else error(E_ABRUPT_DOCTYPE_SYSTEM_IDENTIFIER, q);
       setDoctypeId(sys);
-      emitDoctype(1);
+      emitDoctype(1, q + 1);
       tail return sData(q + 1);
     }
     if (c == CR) {
@@ -1299,7 +1380,7 @@ function sAfterDoctypePublicId(p: i32): i32 {
   if (q >= end) tail return doctypeEof(q);
   let d = getU8(q);
   if (d == GT) {
-    emitDoctype(0);
+    emitDoctype(0, q + 1);
     tail return sData(q + 1);
   }
   if (d == DQ || d == SQ) {
@@ -1315,7 +1396,7 @@ function sAfterDoctypeSystemId(p: i32): i32 {
   let q = skipWS(p);
   if (q >= end) tail return doctypeEof(q);
   if (getU8(q) == GT) {
-    emitDoctype(0);
+    emitDoctype(0, q + 1);
     tail return sData(q + 1);
   }
   error(E_UNEXPECTED_CHARACTER_AFTER_DOCTYPE_SYSTEM_IDENTIFIER, q);
@@ -1327,11 +1408,11 @@ function sBogusDoctype(p: i32): i32 {
   while (true) {
     let q = scan(s, end, SCAN_BOGUS);
     if (q >= end) {
-      emitDoctype(0);
+      emitDoctype(0, q);
       tail return eof(q);
     }
     if (getU8(q) == GT) {
-      emitDoctype(0);
+      emitDoctype(0, q + 1);
       tail return sData(q + 1);
     }
     if (getU8(q) == 0) error(E_UNEXPECTED_NULL_CHARACTER, q);

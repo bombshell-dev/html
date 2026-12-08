@@ -5,11 +5,13 @@ export {
 	ResourceError,
 	type Attribute,
 	type AttributeNamespace,
+	type ElementLocation,
 	type ElementNamespace,
 	type FragmentContext,
 	type ParseLimits,
 	type ParseOptions,
 	type QuirksMode,
+	type SourceSpan,
 } from './engine.ts';
 export { InputError, type AsyncInput, type Input, type SyncInput } from './input.ts';
 

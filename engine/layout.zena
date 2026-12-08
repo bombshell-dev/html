@@ -19,3 +19,5 @@ export let T_PUBLIC_LEN: i32 = 2024;
 export let T_SYSTEM_OFF: i32 = 2028;
 export let T_SYSTEM_LEN: i32 = 2032;
 export let T_FORCE_QUIRKS: i32 = 2036;
+export let T_START: i32 = 2040;
+export let T_END: i32 = 2044;

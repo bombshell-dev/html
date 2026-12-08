@@ -81,6 +81,38 @@ for none, 1 for XLink, 2 for XML, and 3 for XMLNS. A namespaced attribute's atom
 The `html`, `head` and `body` elements come from the algorithm, not the input, so their name strings are empty and
 only their atoms name them.
 
+## Locations
+
+A parse with the locations flag (`parse` flags bit 8) also records where each node came from, in a table beside the
+log that `locs()` returns: four words per node id, from node 0 through `nodeCount() - 1`, each a byte offset into the
+input or -1 for none.
+
+| Word | Value |
+| --- | --- |
+| 0 | Start: the node's first byte in the input, or -1 when the node has no location. |
+| 1 | End: just past its last byte. |
+| 2 | Start tag end: for an element made from a start tag, just past that tag's `>`. Otherwise -1. |
+| 3 | End tag start: for an element that an end tag with its name closed, that tag's `<`. Otherwise -1. |
+
+- A comment, DOCTYPE or processing instruction spans its token. A text node spans from the first character it holds to
+  just past the last, so one that joins runs of text around characters the parser dropped spans those too. One that
+  starts with a CRLF starts at the CR.
+- An element made from a start tag starts at its `<`. It ends with the end tag that has its name (for an end tag that
+  HTML rules process, only an HTML element's), where the token that closed it starts, at the end of the input when
+  nothing closed it, or with its start tag when it never stayed open (a void or self-closing element). `</body>` and
+  `</html>` end `body` and `html` though they leave them open, so what the parser puts in them afterwards is past
+  their end.
+- An element that no end tag of its own ended covers its children. The adoption agency algorithm can take an element
+  off the stack of open elements while its children stay open.
+- An element that copies another, as the adoption agency algorithm and reconstructing the active formatting elements
+  do, starts where the element it copies starts.
+- Node 0, implied elements (`html`, `head`, `body`, `tbody`, and the others the algorithm inserts without a start
+  tag) and template contents have none.
+
+Locating does not change the tree. It does change the log: the tokenizer then emits text in pieces, each a run of
+input or one character the input does not hold, so tree construction can locate any part of a text token, and a text
+node may take more Append text records. A locating fragment parse skips the fast path, which records no locations.
+
 ## What the engine keeps besides the log
 
 Tree construction asks questions of the tree it has built: whether the node before an insertion point is text,
