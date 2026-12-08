@@ -187,7 +187,7 @@ function slotAt(p: i32, n: i32): i32 {
   return (h >>> ${64 - SLOT_BITS}) as i32;
 }
 
-// Fills the derived tables, once, from engine/rt.wat's start function. Each i32 store into the offset table also
+// Fills the derived tables, once, at instantiation. Each i32 store into the offset table also
 // zeroes the next entry, which the next iteration fills.
 export function initAtoms(): void {
   var at = 0;

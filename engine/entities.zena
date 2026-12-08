@@ -53,7 +53,7 @@ function slotOf(p: i32, n: i32): i32 {
 }
 
 // Decodes the values (entry e's at ENT_VAL + 4e) and the names' offsets (ENT_ADDR + 2e), and hashes every name into
-// the slot table (entry numbers, 0 for empty), once, from engine/rt.wat's start function. Each i32 store into the
+// the slot table (entry numbers, 0 for empty), once, at instantiation. Each i32 store into the
 // offset table also writes the next entry's offset, which the next iteration overwrites.
 export function initEntities(): void {
   var a = ENT_NAMES;

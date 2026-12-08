@@ -4,10 +4,6 @@
   (import "engine" "memory" (memory 1))
   ;; The body of a parse (engine/main-html.zena), run under rt_guard.
   (import "engine" "rt_body" (func $body (param i32 i32 i32) (result i32)))
-  ;; Fills the tables computed from the static data (engine/main-html.zena), once, at instantiation.
-  (import "engine" "rt_init" (func $init))
-  (func $start (call $init))
-  (start $start)
   (tag $fail (param i32))
   ;; Ends the parse with a nonzero status: engine/token.zena when memory runs out, engine/oplog.zena when a budget
   ;; is spent. It unwinds to rt_guard, so no caller needs a failure path, and the next parse resets all the state the

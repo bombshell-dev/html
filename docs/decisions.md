@@ -629,11 +629,10 @@ code section's trend was judged by the stack's end state: dropping it at the end
 
 ### Tables derived at instantiation
 
-The largest wins came from storing what compresses well and deriving the rest. `engine/rt.wat` declares a start
-function that calls the Zena module's `rt_init`, which fills tables in zeroed memory above the static data once, when
-the module is instantiated. Zena drops module-level initializers nothing reads and rejects top-level statements, and
-`wasm-merge` leaves the import unresolved when the start function is the import itself, so `rt.wat` starts a local
-function that calls it. Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
+The largest wins came from storing what compresses well and deriving the rest. A module-level initializer in each
+entry point (`TABLES_READY` in `engine/main-html.zena`) fills tables in zeroed memory above the static data once, when
+the module is instantiated: Zena runs it in the module's start function. (These tables were first filled from a start
+function in `engine/rt.wat`.) Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
 costs nothing more.
 
 | Table | Stored | Derived at instantiation | brotli -11 |

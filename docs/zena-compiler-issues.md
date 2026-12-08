@@ -45,12 +45,22 @@ chains only run after a tag or a character reference.
 
 `@intrinsic('i64.rotl')` fails with `Unknown intrinsic 'i64.rotl'.` (as does `i32.gt_u`; the list is in the
 compiler's `intrinsics.zena`). SipHash rotates on every round, so `engine/rt.wat` exports `rt_rotl` and `wasm-opt`
-inlines it back to `i64.rotl`.
+inlines it back to `i64.rotl`. Writing the rotate as a shift pair in Zena instead (`(x << 13) | (x >>> 51)`) compiles
+to two shifts and an or: neither the compiler nor `wasm-opt` folds it to `i64.rotl`, and V8 does not either. That made
+a parse of one tag with 200 attributes 2.7% slower; the corpus did not change.
 
 `throw` takes an instance of `Error`, a GC object. The engine needs to unwind a parse from deep in tree construction
 with an i32 status and no allocation, so `engine/rt.wat` declares a wasm tag and exports `rt_fail` (throw) and
 `rt_guard` (try/catch around the parse body, which it imports back from the zena module as `rt_body`). `wasm-merge`
 resolves the imports in both directions.
+
+A preallocated `Error` subclass with a status field would avoid the allocation, but two costs remain at
+v0.0.2-preview.1:
+
+- `Error` holds a `String` message. On `--target js` that pulls in a `wasm:js-string` import and an imported string
+  constant, and the engine has no imports today.
+- Zena lowers `try`/`catch` to `try_table`, the exnref encoding. Node rejects it before 22.19 and 24.15 without
+  `--experimental-wasm-exnref`. `rt.wat`'s legacy `try` runs on every engine with WasmGC.
 
 ## What worked that was worth checking
 
