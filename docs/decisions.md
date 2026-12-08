@@ -454,24 +454,30 @@ signed compares throughout the engine hold. Statuses (`wit/html.wit`): 0 complet
 budget, 4 a length past what `inbuf` reserved. `src/index.ts` throws `ResourceError` (`reason` `'memory'` or `'input'`)
 or `LimitError`.
 
-A failure deep in tree construction unwinds with a wasm exception. `engine/rt.wat` defines `rt_fail` (a `throw` with the
-status) and `rt_guard`, which runs the parse body under `try` and returns the thrown status. No caller needs a failure
-path, and the next parse resets all state the unwound one left: `tokenize` lays the regions out again, `treeBegin`
-resets the builder, and `parse` routes back from the fast path first. This uses the legacy `try`/`catch` encoding, which
-every engine with WasmGC ships. It costs 251 B raw and 121 B gzip.
+A failure deep in tree construction unwinds with a wasm exception. `fail` (`engine/token.zena`) sets the status on one
+`Fail`, an `Error` subclass made at instantiation, and throws it; each entry point runs the parse body under `try` and
+returns `statusOf` the caught exception. No caller needs a failure path, and the next parse resets all state the
+unwound one left: `tokenize` lays the regions out again, `treeBegin` resets the builder, and `parse` routes back from
+the fast path first.
+
+Zena lowers `try` to `try_table`, the exnref encoding, which Node runs from 22.19 and 24.15 (and 26). The engine is
+built with `--target core`, which keeps `Error`'s `String` message in GC arrays, so it still has no imports. The
+failure path was first `rt_fail` and `rt_guard` in `engine/rt.wat`, with the legacy `try`/`catch` encoding that every
+engine with WasmGC ships (251 B raw, 121 B gzip). The Zena version costs 134 B raw and 90 B brotli more in
+`html.wasm`, 128 B raw and 141 B brotli in `tokens.wasm`; parse time did not change.
 
 The sites, and how each fails now:
 
 | Site | Before | Now |
 | --- | --- | --- |
-| `ensureMemory` (every growth) | ignored `memory.grow`'s -1; the next store past the end trapped | `rt_fail(1)` |
+| `ensureMemory` (every growth) | ignored `memory.grow`'s -1; the next store past the end trapped | `fail(ST_MEMORY)` |
 | `inbuf(cap)` | `(cap + 15) & -16` and `inBase + inCap + 16` wrapped for cap near 2^31; `inbuf(0x7ffffff0)` returned a buffer | returns 0 without changing the buffer; the wrapper throws `ResourceError('input')` |
 | `inbuf` reservation | reserved 16 bytes past the input, but `layout` writes the arena's start up to 35 bytes past it, which could cross the end of memory | reserves 64 |
 | `parse(len)` | trusted `len` | status 4 when `len` passes the reserved capacity |
 | `layout`: arena of `len * 3` | wrapped past about 700 MB of input | checked against the room left before multiplying |
 | `layout`: region capacities summed | could wrap | each checked against the room left |
 | `regPush(r, n)` | `len + n` could wrap or `n` be negative and skip growth | `end < len` sends it to `grow`, which fails it |
-| `grow`: `cap * 2`, `need + 15`, `liveEnd + delta` | each could wrap near 2^31 | doubles only when it fits, else takes what is needed, else `rt_fail(1)` |
+| `grow`: `cap * 2`, `need + 15`, `liveEnd + delta` | each could wrap near 2^31 | doubles only when it fits, else takes what is needed, else `fail(ST_MEMORY)` |
 | Element and add-attributes records (`6 + 5n` words) | | cannot wrap: their attributes come from `R_ATTR`, which is below 2 GiB |
 | Index rebuilds (`slots * 4`) | | bounded by record counts below 2 GiB; a wrap would reach `regPush` as negative and fail |
 | JS: `html.length * 3`, `parseBytes` length | passed to wasm as i32 and wrapped | the wrapper throws `ResourceError('input')` past 2^31 - 1 |

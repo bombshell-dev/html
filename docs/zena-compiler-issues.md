@@ -55,17 +55,16 @@ instructions they cost 143 B brotli and 1.6% on a parse of `<b>x</b>`, which fil
 document, whose regions move as they grow, did not change. Sixteen bytes per step made the small parse 30% slower.
 
 `throw` takes an instance of `Error`, a GC object. The engine needs to unwind a parse from deep in tree construction
-with an i32 status and no allocation, so `engine/rt.wat` declares a wasm tag and exports `rt_fail` (throw) and
-`rt_guard` (try/catch around the parse body, which it imports back from the zena module as `rt_body`). `wasm-merge`
-resolves the imports in both directions.
-
-A preallocated `Error` subclass with a status field would avoid the allocation, but two costs remain at
-v0.0.2-preview.1:
+with an i32 status and no allocation, so `engine/token.zena` makes one `Fail` (an `Error` subclass with a mutable
+status) at instantiation and throws it every time. Two things follow at v0.0.2-preview.1:
 
 - `Error` holds a `String` message. On `--target js` that pulls in a `wasm:js-string` import and an imported string
-  constant, and the engine has no imports today.
+  constant (`super('')`), which Node 22.22 cannot provide. `--target core` keeps strings in GC arrays and imports
+  nothing; for this engine, which has no other strings, it compiles to the same code as `--target js`. It exports two
+  string helpers and the exception tag, which `scripts/build.sh` removes.
 - Zena lowers `try`/`catch` to `try_table`, the exnref encoding. Node rejects it before 22.19 and 24.15 without
-  `--experimental-wasm-exnref`. `rt.wat`'s legacy `try` runs on every engine with WasmGC.
+  `--experimental-wasm-exnref`. Before, `engine/rt.wat` supplied the failure path in the legacy encoding, which runs
+  on every engine with WasmGC.
 
 ## What worked that was worth checking
 

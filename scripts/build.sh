@@ -7,9 +7,8 @@ if [ ! -x "$ZENA" ]; then
   exit 1
 fi
 BIN=./node_modules/.bin
-# Only the features zena emits (SIMD for engine/token.zena's scan), tail calls (the tokenizer's state transitions) and
-# exception handling (rt.wat's rt_fail and rt_guard, in the legacy try/catch encoding), so wasm-opt cannot introduce
-# features engines don't ship. Every engine with WasmGC also ships all three.
+# Only the features zena emits: SIMD (engine/token.zena's scan), tail calls (the tokenizer's state transitions) and
+# exception handling (a failed parse, as try_table), so wasm-opt cannot introduce features engines don't ship.
 FEATURES="--enable-exception-handling --enable-simd --enable-tail-call --enable-gc --enable-reference-types --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int"
 # The engine exports only i32 functions and memory, so --closed-world is exact and unlocks --gufa-optimizing.
 # --one-caller-inline-max-function-size keeps single-caller inlining from building functions too big for V8's
@@ -25,15 +24,15 @@ fi
 mkdir -p "$OUT"
 
 # Static tables (engine/*.wat, written by scripts/gen) are active data segments in modules that import the engine's
-# memory; engine/rt.wat supplies the parse's failure path (rt_fail, rt_guard). Its exports only satisfy the zena
-# module's "rt" imports, so they are removed after the merge.
+# memory. --target core keeps strings (fail's Error message) in GC arrays, so the engine has no imports; the string
+# helpers and the exception tag it exports are removed after the merge.
 # engine <name> <zena entry> <data.wat>...
 engine() {
   name=$1
   entry=$2
   shift 2
   node scripts/gen/hooks.mjs "$name"
-  "$ZENA" $G -O s build "$entry" -o "$OUT/$name.zena.wasm" --target js
+  "$ZENA" $G -O s build "$entry" -o "$OUT/$name.zena.wasm" --target core
   rm -f engine/hooks.zena
   args=""
   for w in "$@"; do
@@ -41,10 +40,9 @@ engine() {
     "$BIN/wasm-as" $G "$w" -o "$b"
     args="$args $b $(basename "$w" .wat)"
   done
-  "$BIN/wasm-as" $G engine/rt.wat $FEATURES -o "$OUT/rt.wasm"
   # shellcheck disable=SC2086
-  "$BIN/wasm-merge" $G "$OUT/$name.zena.wasm" engine "$OUT/rt.wasm" rt $args $FEATURES -o "$OUT/$name.merged.wasm"
-  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@rt_*" -o "$OUT/$name.merged.wasm"
+  "$BIN/wasm-merge" $G "$OUT/$name.zena.wasm" engine $args $FEATURES -o "$OUT/$name.merged.wasm"
+  "$BIN/wasm-opt" $G "$OUT/$name.merged.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@\$string*,__zena_exception" -o "$OUT/$name.merged.wasm"
   # -Oz rather than typestrip's -O2: smaller at the same throughput for the tokenizer (docs/decisions.md).
   # No memory-packing: splitting the tables at their zero runs saves raw bytes, but each extra segment's header
   # costs more under brotli than the zeros it drops. Always inlining functions of up to 5 bytes (-Oz's default is 2)

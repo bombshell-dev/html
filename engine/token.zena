@@ -80,9 +80,27 @@ var inLen: i32 = 0;
 // The next R_IERR record to merge into R_ERR.
 var ieNext: i32 = 0;
 
-// Ends the parse with a nonzero status (engine/rt.wat).
-@external("rt", "rt_fail")
-export declare function fail(status: i32): void;
+// The exception that ends a parse with a nonzero status. One instance, made at instantiation, so failing allocates
+// nothing.
+class Fail extends Error {
+  var status: i32 = 0;
+  new() : super('') {}
+}
+let FAIL = new Fail();
+
+// Ends the parse with a nonzero status: grow when memory runs out or a budget is spent. It unwinds to the entry
+// point's catch (statusOf), so no caller needs a failure path, and the next parse resets all the state the unwound one
+// left.
+export function fail(status: i32): void {
+  FAIL.status = status;
+  throw FAIL;
+}
+
+// The status a parse that threw ends with. Anything but fail's exception is rethrown.
+export function statusOf(e: Error): i32 {
+  if (e is Fail) return (e as Fail).status;
+  throw e;
+}
 
 // parse()'s statuses (wit/html.wit).
 export let ST_MEMORY: i32 = 1;
