@@ -1,12 +1,12 @@
 // The test engine's ABI: the tokenizer over the token-stream sink, plus probes for the atom table.
 import { tokenize as run } from './tokenizer.zena';
-import { inbuf as inbufImpl, regBase, regLen, R_OUT, R_ERR } from './token.zena';
-import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms } from './atoms.zena';
-import { initEntities } from './entities.zena';
+import { useSink } from './hooks.zena';
+import { TokenSink } from './sink-tokens.zena';
+import { inbuf as inbufImpl, regBase, regLen, statusOf, R_OUT, R_ERR } from './token.zena';
+import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms, loadAtoms } from './atoms.zena';
+import { initEntities, loadEntities } from './entities.zena';
+import { loadChartable } from './chartable.zena';
 import { SCRATCH } from './layout.zena';
-
-@external("rt", "rt_guard")
-declare function guard(len: i32, state: i32, lastLen: i32): i32;
 
 export function inbuf(cap: i32): i32 {
   return inbufImpl(cap);
@@ -21,12 +21,12 @@ export function scratch(): i32 {
 // when lastLen < 0). The token records are at out(), outLen() bytes; errors are (code, offset) pairs at errors().
 // Returns 0, or a nonzero status as engine/main-html.zena's parse does.
 export function tokenize(len: i32, state: i32, lastLen: i32): i32 {
-  return guard(len, state, lastLen);
-}
-
-export function rt_body(len: i32, state: i32, lastLen: i32): i32 {
-  run(len, state, SCRATCH, lastLen);
-  return 0;
+  return try {
+    run(len, state, SCRATCH, lastLen);
+    0
+  } catch (e) {
+    statusOf(e)
+  };
 }
 
 export function out(): i32 {
@@ -57,8 +57,15 @@ export function atomLen(id: i32): i32 {
   return atomLenImpl(id);
 }
 
-// Run once at instantiation by engine/rt.wat's start function.
-export function rt_init(): void {
+// Installs the sink, copies the static tables into memory and fills the tables derived from them, once, at
+// instantiation: Zena runs a global's initializer in the module's start function.
+function init(): boolean {
+  useSink(new TokenSink());
+  loadChartable();
+  loadAtoms();
+  loadEntities();
   initAtoms();
   initEntities();
+  return true;
 }
+let READY: boolean = init();

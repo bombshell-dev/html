@@ -47,11 +47,11 @@ Code is about 13 KB raw and 5 KB gzip of the total.
 | Values as byte planes (all low bytes, then middle, then high). | Table alone: 3,866 B gzip against 4,263 B for packed 24-bit words, 4,116 B as UTF-8 strings. |
 | Block size 32 for the front-coded table (`ENT=fc`). | B=8: +863 B gzip, +20%/+18% entity throughput. B=16: +296 B gzip, +13%/+18%. B=64: -156 B gzip, -21%/-40%. Entity-dense input is rare enough that 32 wins. |
 | Longest match as "whole alphanumeric run + `;`", else the legacy names (at most 6 bytes) as prefixes. Only a whole run can end in `;`, so the table needs exact lookups only. | Replaces a trie walk; makes the front-coded table possible at all. |
-| **Nibble-table SIMD scan** (`rt_scan`): one routine classifies 16 bytes per step against any byte set with at most 8 distinct low-nibble patterns per high nibble (`lo[b & 15] & hi[b >> 4]`, two `i8x16.swizzle`). Every run state (data, RCDATA, RAWTEXT, script, PLAINTEXT, quoted attribute values, comments, bogus comments, CDATA, PI data, DOCTYPE identifiers) and the input-error pass share it, each with a 32-byte table. | Against the same routine scalar (one table test per byte): 613 against 429 MB/s (**+43%**) for +42 B gzip. One routine instead of typestrip's per-arity `find3`. |
+| **Nibble-table SIMD scan** (`scan` in `engine/token.zena`, with `zena:simd`; first written in `rt.wat` as `rt_scan`): one routine classifies 16 bytes per step against any byte set with at most 8 distinct low-nibble patterns per high nibble (`lo[b & 15] & hi[b >> 4]`, two `i8x16.swizzle`). Every run state (data, RCDATA, RAWTEXT, script, PLAINTEXT, quoted attribute values, comments, bogus comments, CDATA, PI data, DOCTYPE identifiers) and the input-error pass share it, each with a 32-byte table. | Against the same routine scalar (one table test per byte): 613 against 429 MB/s (**+43%**) for +42 B gzip. One routine instead of typestrip's per-arity `find3`. |
 | **Input-stream errors in a separate SIMD pass**, merged into the error list by offset as tokenizer errors are recorded. Every character is consumed exactly once, so the pass needs no tokenizer state, and the run states' stop sets stay at 2-4 bytes instead of every control and noncharacter lead byte. | Costs 2-3% throughput (619-623 against 603-609 MB/s without it) and 163 B gzip. Error order and positions match html5lib for every case. |
 | **Tail-called states.** Each state is a function of the input position that `return_call`s the next, so a transition is a jump with the position in a register, and no state dispatch exists on the hot path (zena compiles `if` chains to compare chains, never `br_table`). | Not A/B measured: a loop-and-dispatch version is a rewrite. Needs `--enable-tail-call`, which every WasmGC engine ships. |
 | **One string builder, zero-copy until it can't be.** Text, names, attribute values, comments and DOCTYPE fields all go through one builder that points into the input while it holds one contiguous untransformed run and spills to the arena on the first byte the input does not hold. Characters accumulate until another token starts. | No transform grows input more than 3x (NUL to U+FFFD), so the arena is sized once per parse and never moves; only the error, attribute and output regions grow. |
-| `rt_copy`: builder appends of up to 16 bytes as one unaligned `v128` load/store instead of `memory.copy`. | +5-10% on entity-dense input (82 against 79 MB/s, 111 against 100 MB/s), corpus flat, +25 B gzip. |
+| `copy` (`engine/tokenizer.zena`, first written in `rt.wat` as `rt_copy`): builder appends of up to 16 bytes as one unaligned `v128` load/store instead of `memory.copy`. | +5-10% on entity-dense input (82 against 79 MB/s, 111 against 100 MB/s), corpus flat, +25 B gzip. |
 | A NUL written past the input's end, so scalar name loops need no bounds check of their own. | Not measured separately; NUL already stops every name loop. |
 | Perfect-hash atoms with hash-and-displace, replaced by [Size hillclimb](#size-hillclimb)'s open addressing (256 one-byte displacements, 512 slots for 464 names). A single multiplier, typestrip's keyword trick, cannot be collision-free for this many keys. | 512 slots instead of 1,024: -230 B gzip, -59 B brotli. |
 | `-Oz` for both `wasm-opt` passes (typestrip uses `-O2`). | 36,517 / 19,181 / 16,743 B against 36,983 / 19,204 / 16,792 B; three alternating runs of 15 rounds put the two within noise (566-615 against 573-599 MB/s). Re-measure when tree construction lands. |
@@ -111,7 +111,7 @@ parse5 8.1.
 | **Qualified atoms**, `atom \| ns << 16`, as element identity. "Is an HTML `p`" is one compare, and a mirror record's category word is resolved for its namespace when the element is created, so foreign elements never match HTML sets. | No cost. |
 | **Create and append in one record.** An append right after a node's creation patches the creating record's parent word instead of adding an Insert record. | Corpus op log 4.98 MB to 3.27 MB (-34%); time within noise (361-364 against 353-376 MB/s). |
 | **Contiguous text extends in place.** A text run that continues the last text record's bytes in the input lengthens that record while it is still the log's last. | Not measured separately; it removes Append text records where the builder splits runs (whitespace prefixes, pending table text). |
-| **Whole text runs, not character tokens.** "In body" handles a run at once: one reconstruct, one insert, `rt_scan` for NULs and (until frameset-ok is cleared) for the first non-whitespace byte. Other modes split off a whitespace prefix with the same scan. Two new 32-byte scan tables. | Not A/B measured; character tokens would cost a dispatch per character. |
+| **Whole text runs, not character tokens.** "In body" handles a run at once: one reconstruct, one insert, `scan` for NULs and (until frameset-ok is cleared) for the first non-whitespace byte. Other modes split off a whitespace prefix with the same scan. Two new 32-byte scan tables. | Not A/B measured; character tokens would cost a dispatch per character. |
 | **Bookmark as a list entry.** The adoption agency algorithm's bookmark is a sentinel entry in the list of active formatting elements, so moving and replacing it are list operations with no index bookkeeping. | No cost. |
 | **U+FFFD at the arena's start.** Foreign content's NUL replacement points there, so every string in the log lies between `inbuf()` and `textEnd()` and a host copies one range. | 4 bytes per parse. |
 | **The op log is the last region.** Growing it never moves another region. | Not measured. |
@@ -125,7 +125,7 @@ The fast path ([Fragment fast path](#fragment-fast-path)) plugs in where this se
 `engine/sink-tree.zena` routes the hooks, both builders write through `engine/oplog.zena`, and a tag hook stops the
 tokenizer by returning `S_STOP`, on which `resume` returns 1. A bail reparses from byte 0 in the same instance:
 `tokenize` lays the regions out again, and `treeBegin` resets the builder by zeroing region lengths and a few
-globals and filling `KEY`'s 3,584 index heads with one `memory.fill`.
+globals and filling `KEY`'s 3,584 index heads with `memFill`.
 
 ### Tried and rejected
 
@@ -197,7 +197,7 @@ The fixes, in commit order:
 | **html and body merges by name.** The names table marks which names the html and body elements carry (two fields per name), set up on the first merge, so a merge checks each new attribute once instead of every earlier attribute and every earlier merge. `sameAttrs` for a Noah's Ark class pairs attributes by name the same way past eight. | The merge rows above. |
 | **Counts instead of class chains.** Per stack entry, the open scope boundaries, special elements and li-stopping special elements at or below it, and the slot of the topmost HTML element at or below it, so "is one above this entry" compares two counts. Only removing a form or head element from the middle recounts the entries above it, which were all pushed after it. | Corpus 280-285 to 290-306 MB/s against chains per class (three alternating runs of 21 rounds; 334-345 MB/s before the stack changes). |
 | **Arks only past three.** Entries after the last marker join Noah's Ark classes only once there are three of them, as no class can need a removal before. A marker saves the outer count. Most documents never hash an attribute. | Corpus 290-306 to 339-348 MB/s: every `<a href>` hashed its URL. |
-| **One `memory.fill` empties the index tables.** A loop storing -1 into `KEY`'s 3,584 heads cost 1.6 µs per parse. `rt_fill` (`engine/rt.wat`) writes 0xff bytes instead. | `<b>x</b>`, parsed 200,000 times: 2.20 to 0.42 µs per parse (0.56 µs before these changes, whose loop filled 560 heads). |
+| **One fill empties the index tables.** A loop storing -1 into `KEY`'s 3,584 heads cost 1.6 µs per parse. `rt_fill` (`memory.fill` in `engine/rt.wat`) wrote 0xff bytes instead; `memFill` (`engine/mem.zena`) now does, with four `v128` stores per step. | `<b>x</b>`, parsed 200,000 times: 2.20 to 0.42 µs per parse (0.56 µs before these changes, whose loop filled 560 heads). `memFill` against `memory.fill`: +1.6% per parse, 0.52 µs; one `v128` store per step was +30%. |
 
 Net: corpus throughput within noise of before (333-347 against 321-344 MB/s, three alternating runs of 21 rounds); a
 tiny parse is faster (0.42 against 0.56 µs); `html.wasm` +3,254 B raw, +1,408 B gzip, +1,256 B brotli; `tokens.wasm`
@@ -503,24 +503,30 @@ signed compares throughout the engine hold. Statuses (`wit/html.wit`): 0 complet
 budget, 4 a length past what `inbuf` reserved. `src/index.ts` throws `ResourceError` (`reason` `'memory'` or `'input'`)
 or `LimitError`.
 
-A failure deep in tree construction unwinds with a wasm exception. `engine/rt.wat` defines `rt_fail` (a `throw` with the
-status) and `rt_guard`, which runs the parse body under `try` and returns the thrown status. No caller needs a failure
-path, and the next parse resets all state the unwound one left: `tokenize` lays the regions out again, `treeBegin`
-resets the builder, and `parse` routes back from the fast path first. This uses the legacy `try`/`catch` encoding, which
-every engine with WasmGC ships. It costs 251 B raw and 121 B gzip.
+A failure deep in tree construction unwinds with a wasm exception. `fail` (`engine/token.zena`) sets the status on one
+`Fail`, an `Error` subclass made at instantiation, and throws it; each entry point runs the parse body under `try` and
+returns `statusOf` the caught exception. No caller needs a failure path, and the next parse resets all state the
+unwound one left: `tokenize` lays the regions out again, `treeBegin` resets the builder, and `parse` routes back from
+the fast path first.
+
+Zena lowers `try` to `try_table`, the exnref encoding, which Node runs from 22.19 and 24.15 (and 26). The engine is
+built with `--target core`, which keeps `Error`'s `String` message in GC arrays, so it still has no imports. The
+failure path was first `rt_fail` and `rt_guard` in `engine/rt.wat`, with the legacy `try`/`catch` encoding that every
+engine with WasmGC ships (251 B raw, 121 B gzip). The Zena version costs 134 B raw and 90 B brotli more in
+`html.wasm`, 128 B raw and 141 B brotli in `tokens.wasm`; parse time did not change.
 
 The sites, and how each fails now:
 
 | Site | Before | Now |
 | --- | --- | --- |
-| `ensureMemory` (every growth) | ignored `memory.grow`'s -1; the next store past the end trapped | `rt_fail(1)` |
+| `ensureMemory` (every growth) | ignored `memory.grow`'s -1; the next store past the end trapped | `fail(ST_MEMORY)` |
 | `inbuf(cap)` | `(cap + 15) & -16` and `inBase + inCap + 16` wrapped for cap near 2^31; `inbuf(0x7ffffff0)` returned a buffer | returns 0 without changing the buffer; the wrapper throws `ResourceError('input')` |
 | `inbuf` reservation | reserved 16 bytes past the input, but `layout` writes the arena's start up to 35 bytes past it, which could cross the end of memory | reserves 64 |
 | `parse(len)` | trusted `len` | status 4 when `len` passes the reserved capacity |
 | `layout`: arena of `len * 3` | wrapped past about 700 MB of input | checked against the room left before multiplying |
 | `layout`: region capacities summed | could wrap | each checked against the room left |
 | `regPush(r, n)` | `len + n` could wrap or `n` be negative and skip growth | `end < len` sends it to `grow`, which fails it |
-| `grow`: `cap * 2`, `need + 15`, `liveEnd + delta` | each could wrap near 2^31 | doubles only when it fits, else takes what is needed, else `rt_fail(1)` |
+| `grow`: `cap * 2`, `need + 15`, `liveEnd + delta` | each could wrap near 2^31 | doubles only when it fits, else takes what is needed, else `fail(ST_MEMORY)` |
 | Element and add-attributes records (`6 + 5n` words) | | cannot wrap: their attributes come from `R_ATTR`, which is below 2 GiB |
 | Index rebuilds (`slots * 4`) | | bounded by record counts below 2 GiB; a wrap would reach `regPush` as negative and fail |
 | JS: `html.length * 3`, `parseBytes` length | passed to wasm as i32 and wrapped | the wrapper throws `ResourceError('input')` past 2^31 - 1 |
@@ -678,12 +684,19 @@ code section's trend was judged by the stack's end state: dropping it at the end
 
 ### Tables derived at instantiation
 
-The largest wins came from storing what compresses well and deriving the rest. `engine/rt.wat` declares a start
-function that calls the Zena module's `rt_init`, which fills tables in zeroed memory above the static data once, when
-the module is instantiated. Zena drops module-level initializers nothing reads and rejects top-level statements, and
-`wasm-merge` leaves the import unresolved when the start function is the import itself, so `rt.wat` starts a local
-function that calls it. Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
+The largest wins came from storing what compresses well and deriving the rest. A module-level initializer in each
+entry point (`READY` in `engine/main-html.zena`) fills tables in zeroed memory above the static data once, when
+the module is instantiated: Zena runs it in the module's start function. (These tables were first filled from a start
+function in `engine/rt.wat`.) Instantiation costs about 18 µs more (62 against 44 µs, median of 12 rounds of 300); a parse
 costs nothing more.
+
+The stored tables reach memory the same way. Zena cannot declare a data segment in linear memory, so each generator
+writes its table into its Zena module as a string literal (`zenaTable` in `scripts/gen/layout.mjs`), and the same
+initializer first copies every literal to its fixed address with `loadBytes` (`engine/mem.zena`). Addresses stay
+constants, so lookups still fold them into load offsets. The tables were first active data segments in WAT modules
+that `wasm-merge` spliced into the build; the memory image at instantiation is byte-identical either way. The literals
+cost 522 B brotli in `html.wasm` and 469 B in `tokens.wasm` (8.4 KB raw: a byte outside printable ASCII is two UTF-8
+bytes), and 31 to 40 µs of CPU per instantiation for the copy.
 
 | Table | Stored | Derived at instantiation | brotli -11 |
 | --- | --- | --- | --- |

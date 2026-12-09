@@ -1,13 +1,14 @@
 // The WHATWG HTML tokenizer (https://html.spec.whatwg.org/multipage/parsing.html#tokenization). Each state is a
 // function of the input position that tail-calls the next state, so a transition is a jump and the call stack never
-// grows. States that append runs of characters scan whole runs (rt.wat's SIMD scan, or a byte-class loop for short
+// grows. States that append runs of characters scan whole runs (token.zena's SIMD scan, or a byte-class loop for short
 // runs such as names) instead of dispatching per character.
 //
 // Strings are built by one builder at a time: it points into the input while what it holds is one contiguous,
 // untransformed run, and moves to the arena on the first byte the input does not hold (a lowercased letter, a
 // character reference, U+FFFD, a CR turned LF). Character data accumulates in the builder and is flushed as one
 // text token before any other token starts.
-import { getU8, setU8, getI32, setI32, getI64 } from './mem.zena';
+import { v128Load, v128Store } from 'zena:simd';
+import { getU8, setU8, getI32, setI32, getI64, memMove } from './mem.zena';
 import {
   CLASS, C_WS, C_UPPER, C_ALPHA, C_DIGIT, C_HEX, C_TAG_STOP, C_ATTR_STOP, C_UNQ_STOP, C1_TABLE,
   SCAN_DATA, SCAN_RAW, SCAN_PLAIN, SCAN_DQ, SCAN_SQ, SCAN_COMMENT, SCAN_BOGUS, SCAN_CDATA, SCAN_PI,
@@ -49,11 +50,16 @@ import {
   onBegin, onText, onStartTag, onEndTag, onComment, onDoctype, onProcessingInstruction, onEOF, cdataAllowed,
 } from './hooks.zena';
 
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
-
-@external("rt", "rt_copy")
-declare function copy(dst: i32, src: i32, len: i32): void;
+// Copies len bytes from src to dst, which do not overlap or have dst below src. Up to 16 bytes go as one unaligned
+// v128, which writes up to 15 bytes past dst + len (the arena keeps that slack) and reads up to 15 past src + len.
+// Longer runs go through memMove.
+function copy(dst: i32, src: i32, len: i32): void {
+  if (len <= 16) {
+    v128Store(dst, v128Load(src));
+  } else {
+    memMove(dst, src, len);
+  }
+}
 
 let LF: i32 = 10;
 let CR: i32 = 13;

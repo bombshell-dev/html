@@ -2,19 +2,19 @@
 // (docs/op-log.md).
 import { tokenize, arenaEnd } from './tokenizer.zena';
 import {
-  inbuf as inbufImpl, inputFits, setBudget, regBase, regLen, R_OUT, R_ERR, S_DATA, ST_INPUT,
+  inbuf as inbufImpl, inputFits, setBudget, regBase, regLen, statusOf, R_OUT, R_ERR, S_DATA, ST_INPUT,
 } from './token.zena';
 import { mirrorBytes } from './oplog.zena';
 import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
 import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
-import { routeFast } from './sink-tree.zena';
-import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms } from './atoms.zena';
-import { initEntities } from './entities.zena';
+import { useSink } from './hooks.zena';
+import { TreeSink, routeFast } from './sink-tree.zena';
+import { atomAt, atomText as atomTextImpl, atomLen as atomLenImpl, initAtoms, loadAtoms } from './atoms.zena';
+import { initEntities, loadEntities } from './entities.zena';
+import { loadChartable } from './chartable.zena';
+import { loadTreedata } from './treedata.zena';
 import { SCRATCH } from './layout.zena';
 import { sipKey } from './sip.zena';
-
-@external("rt", "rt_guard")
-declare function guard(len: i32, context: i32, flags: i32): i32;
 
 export function inbuf(cap: i32): i32 {
   return inbufImpl(cap);
@@ -34,10 +34,14 @@ export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog:
   routeFast(false);
   if (!inputFits(len)) return ST_INPUT;
   setBudget(mirrorBytes(maxNodes), maxLog);
-  return guard(len, context, flags);
+  return try {
+    body(len, context, flags)
+  } catch (e) {
+    statusOf(e)
+  };
 }
 
-export function rt_body(len: i32, context: i32, flags: i32): i32 {
+function body(len: i32, context: i32, flags: i32): i32 {
   treeConfig(context, flags);
   fastReset();
   if (fastEligible(context, flags)) {
@@ -99,8 +103,16 @@ export function atomLen(id: i32): i32 {
   return atomLenImpl(id);
 }
 
-// Run once at instantiation by engine/rt.wat's start function.
-export function rt_init(): void {
+// Installs the sink, copies the static tables into memory and fills the tables derived from them, once, at
+// instantiation: Zena runs a global's initializer in the module's start function.
+function init(): boolean {
+  useSink(new TreeSink());
+  loadChartable();
+  loadAtoms();
+  loadEntities();
+  loadTreedata();
   initAtoms();
   initEntities();
+  return true;
 }
+let READY: boolean = init();

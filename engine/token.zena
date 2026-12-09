@@ -3,20 +3,39 @@
 // String fields are (offset, length) pairs relative to inBase: offsets below the input length point into the
 // input, larger ones into the arena that follows it.
 import { Memory } from 'zena:memory';
-import { getU8, setU8, getI32, setI32, divU } from './mem.zena';
+import { v128Load, v128Const, i8x16Swizzle, i8x16Bitmask, i8x16ShrU, v128And, i8x16Ne } from 'zena:simd';
+import { getU8, setU8, getI32, setI32, divU, memMove } from './mem.zena';
 import { SCAN_INPUT_ERR } from './chartable.zena';
 import { REG, DATA_END } from './layout.zena';
 import {
   E_CONTROL_CHARACTER_IN_INPUT_STREAM, E_NONCHARACTER_IN_INPUT_STREAM, E_SURROGATE_IN_INPUT_STREAM,
 } from './errors.zena';
 
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
+@intrinsic('i32.ctz')
+declare function ctz(x: i32): i32;
 
-// The first address in [a, b) whose byte is in the stop set at t, else b (engine/rt.wat). Reads up to 15 bytes
-// past b.
-@external("rt", "rt_scan")
-export declare function scan(a: i32, b: i32, t: i32): i32;
+// The first address in [a, b) whose byte is in the stop set at t, else b; 16 bytes per step. t holds two 16-byte
+// tables (low nibble, then high nibble), and byte x is in the set when lo[x & 15] & hi[x >> 4] != 0
+// (scripts/gen/chartable.mjs). Reads up to 15 bytes past b (the input buffer's slack), and clamps a match found
+// there to b.
+export function scan(a0: i32, b: i32, t: i32): i32 {
+  var a = a0;
+  let lo = v128Load(t);
+  let hi = v128Load(t + 16);
+  let low = v128Const(0x0f0f0f0f, 0x0f0f0f0f, 0x0f0f0f0f, 0x0f0f0f0f);
+  let zero = v128Const(0, 0, 0, 0);
+  while (a < b) {
+    let v = v128Load(a);
+    let m = i8x16Bitmask(i8x16Ne(v128And(i8x16Swizzle(lo, v128And(v, low)), i8x16Swizzle(hi, i8x16ShrU(v, 4))), zero));
+    if (m != 0) {
+      let at = a + ctz(m);
+      if (at < b) return at;
+      return b;
+    }
+    a = a + 16;
+  }
+  return b;
+}
 
 // Tokenizer states a sink can switch to after a tag (tree construction does; the test sink stays in data).
 export let S_DATA: i32 = 0;
@@ -61,9 +80,27 @@ var inLen: i32 = 0;
 // The next R_IERR record to merge into R_ERR.
 var ieNext: i32 = 0;
 
-// Ends the parse with a nonzero status (engine/rt.wat).
-@external("rt", "rt_fail")
-export declare function fail(status: i32): void;
+// The exception that ends a parse with a nonzero status. One instance, made at instantiation, so failing allocates
+// nothing.
+class Fail extends Error {
+  var status: i32 = 0;
+  new() : super('') {}
+}
+let FAIL = new Fail();
+
+// Ends the parse with a nonzero status: grow when memory runs out or a budget is spent. It unwinds to the entry
+// point's catch (statusOf), so no caller needs a failure path, and the next parse resets all the state the unwound one
+// left.
+export function fail(status: i32): void {
+  FAIL.status = status;
+  throw FAIL;
+}
+
+// The status a parse that threw ends with. Anything but fail's exception is rethrown.
+export function statusOf(e: Error): i32 {
+  if (e is Fail) return (e as Fail).status;
+  throw e;
+}
 
 // parse()'s statuses (wit/html.wit).
 export let ST_MEMORY: i32 = 1;

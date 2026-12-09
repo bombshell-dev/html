@@ -1,7 +1,7 @@
 // The op log (docs/op-log.md) and the mirror of the tree it describes. Tree construction (engine/tree.zena) decides
 // what to create and where; this module writes the records and keeps the mirror in step, so any builder that drives
 // it emits the same log for the same tree. Node ids are creation order; id 0 is the root.
-import { getU8, setI32, getI32, divU } from './mem.zena';
+import { getU8, setI32, getI32, divU, memMove } from './mem.zena';
 import { T_NAME_OFF, T_NAME_LEN, T_ATTR_COUNT, T_DATA_OFF, T_DATA_LEN, T_TARGET_OFF, T_TARGET_LEN, T_PUBLIC_OFF,
   T_PUBLIC_LEN, T_SYSTEM_OFF, T_SYSTEM_LEN } from './layout.zena';
 import { regPush, regBase, regLen, regSetLen, inBase, R_ATTR, R_NODE, R_OUT } from './token.zena';
@@ -11,9 +11,6 @@ import {
 } from './atoms.zena';
 import { L_TEXT_HTML, L_XHTML } from './treedata.zena';
 import { nameIntern, nameFind, nameRec, NR_MARK, NR_AUX, NR_ON } from './names.zena';
-
-@external("rt", "rt_move")
-declare function memMove(dst: i32, src: i32, len: i32): void;
 
 // Namespaces, as stored in a qualified atom's high half.
 export let NS_HTML: i32 = 0;

@@ -14,11 +14,8 @@
 // A cursor names where a search is: a slot (>= 0) that is empty or holds a record with the hash, a leaf (<= -2, as
 // -2 - node), or -1 when the tree has no record with the hash. hxRec gives its record, or -1 at an empty slot or -1,
 // where hxInsert puts a new record.
-import { getI32, setI32, getI64, clz64, divU } from './mem.zena';
+import { getI32, setI32, getI64, clz64, divU, memFill } from './mem.zena';
 import { regPush, regBase, regSetLen } from './token.zena';
-
-@external("rt", "rt_fill")
-declare function memFill(dst: i32, byte: i32, len: i32): void;
 
 // Twice the longest probe a random seed gave over the corpus, WPT and every adversarial case at n = 100,000 (29).
 let PROBE_MAX: i32 = 64;
