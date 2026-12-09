@@ -13,6 +13,7 @@ interface Exports {
 	log(): number;
 	logLen(): number;
 	nodeCount(): number;
+	locs(): number;
 	textEnd(): number;
 	errors(): number;
 	errorCount(): number;
@@ -58,6 +59,11 @@ export interface ParseOptions {
 	/** The scripting flag: `noscript` content is raw text when on. Defaults to off. */
 	scripting?: boolean;
 	/**
+	 * Records where each node came from in the input: `location` on the plain tree's nodes, `setLocation` on a sink.
+	 * Defaults to off.
+	 */
+	locations?: boolean;
+	/**
 	 * Stops a parse that builds more than this, with a LimitError. Unlimited by default. The spec makes some input
 	 * build a tree quadratic in its size (`<p><i id=N>x</p>` repeated n times builds about n²/2 elements), so a host
 	 * parsing untrusted input sets these. A parse that stays within them gives the same log as an unlimited one.
@@ -79,7 +85,10 @@ export interface EngineOptions extends ParseOptions {
 export interface ParseLimits {
 	/** The most nodes the log may create, not counting the root. */
 	nodes?: number;
-	/** The most bytes the op log may hold. */
+	/**
+	 * The most bytes the op log may hold. A parse with `locations` writes more of it: text it changes (character
+	 * references, CRs, NULs) takes a record for each change.
+	 */
 	logBytes?: number;
 }
 
@@ -90,6 +99,26 @@ export interface OpLog {
 	/** Nodes the log creates, counting the root (id 0). */
 	readonly nodeCount: number;
 	readonly fragment: boolean;
+	/** With `ParseOptions.locations`: four words per node id, as byte offsets into `text` (docs/op-log.md). */
+	readonly locations?: Int32Array;
+}
+
+/**
+ * A range of the input, in UTF-16 code units: `input.slice(start, end)`. UTF-8 input counts in its decoded text,
+ * after any byte order mark.
+ */
+export interface SourceSpan {
+	start: number;
+	end: number;
+}
+
+/**
+ * Where an element came from: its start tag, and the end tag that closed it, if one did. It ends with that end tag,
+ * where the token that closed it starts, or at the end of the input.
+ */
+export interface ElementLocation extends SourceSpan {
+	startTag: SourceSpan;
+	endTag?: SourceSpan;
 }
 
 export interface Attribute {
@@ -126,6 +155,13 @@ export interface TreeSink<N> {
 	/** Adds attributes (none already present) to an html or body element. */
 	addAttributes(element: N, attributes: readonly Attribute[]): void;
 	setQuirksMode(mode: QuirksMode): void;
+	/**
+	 * With `ParseOptions.locations`, called after each node is created and before it is inserted. An element gets an
+	 * ElementLocation. A node the algorithm made without a token (an implied `html`, `head`, `body` or `tbody`, a
+	 * template's contents) gets no call. A copy of an element (the adoption agency algorithm, or reopening a
+	 * formatting element) starts at the element it copies.
+	 */
+	setLocation?(node: N, location: SourceSpan | ElementLocation): void;
 }
 
 const Op = {
@@ -150,6 +186,7 @@ const FLAG = {
 	inForm: 16,
 	quirksShift: 5,
 	full: 128,
+	locations: 256,
 } as const;
 const NS_CODE = { [Namespace.HTML]: 0, [Namespace.SVG]: 1, [Namespace.MathML]: 2 } as const;
 const ELEMENT_NS: readonly ElementNamespace[] = [Namespace.HTML, Namespace.SVG, Namespace.MathML];
@@ -342,6 +379,7 @@ function run(len: number, options: EngineOptions): OpLog {
 		flags = contextFlags(c);
 	}
 	if (options.scripting) flags |= FLAG.scripting;
+	if (options.locations) flags |= FLAG.locations;
 	if (options.fastPath === false) flags |= FLAG.full;
 	const nodes = limitArg('nodes', options.limits);
 	const logBytes = limitArg('logBytes', options.limits);
@@ -358,12 +396,16 @@ function run(len: number, options: EngineOptions): OpLog {
 	const memory = memoryView(x);
 	out.set(memory.subarray(log, log + logLen));
 	out.set(memory.subarray(base, base + textLen), logLen);
-	return {
+	const nodeCount = x.nodeCount();
+	const result: OpLog = {
 		ops: new Int32Array(out.buffer, 0, logLen >> 2),
 		text: out.subarray(logLen),
-		nodeCount: x.nodeCount(),
+		nodeCount,
 		fragment: options.context !== undefined,
 	};
+	if (!options.locations) return result;
+	const at = x.locs();
+	return { ...result, locations: new Int32Array(memory.buffer.slice(at, at + nodeCount * 16)) };
 }
 
 /**
@@ -430,6 +472,32 @@ function unitTable(bytes: Uint8Array): Int32Array {
 // The code units a byte adds to valid UTF-8: its lead byte decides, a continuation adds none.
 const unitsOf = (b: number): number => (b < 0x80 ? 1 : b >= 0xf0 ? 2 : b >= 0xc0 ? 1 : 0);
 
+/**
+ * The location records with each byte offset into `bytes` as a UTF-16 offset. Offsets up to `ascii` are the same in
+ * both; past it, the units between each offset and the next, sorted, add up. Every offset is at a character boundary,
+ * so decoding the bytes between two on their own counts what decoding the whole input would, invalid UTF-8 included.
+ */
+function unitLocations(
+	locations: Int32Array,
+	{ bytes, ascii }: { bytes: Uint8Array; ascii: number },
+): Int32Array {
+	const past: number[] = [];
+	for (const off of locations) if (off > ascii) past.push(off);
+	if (past.length === 0) return locations;
+	past.sort((a, b) => a - b);
+	const units = new Map<number, number>();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	let at = ascii;
+	let count = ascii;
+	for (const off of past) {
+		if (off === at) continue;
+		count += decoder.decode(bytes.subarray(at, off)).length;
+		at = off;
+		units.set(off, count);
+	}
+	return locations.map((off) => (off > ascii ? units.get(off)! : off));
+}
+
 /** Applies an op log to a sink. Returns the nodes by id; node 0 is the root. */
 export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 	const x = instance();
@@ -479,6 +547,23 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 	};
 	const nodes: N[] = [sink.createRoot(log.fragment)];
 	let next = 1;
+	const locations = log.locations && unitLocations(log.locations, { bytes, ascii: split });
+	const span = (start: number, end: number): SourceSpan => ({ start, end });
+	const locate = (n: N, id: number): void => {
+		const r = id * 4;
+		const start = locations![r]!;
+		if (start < 0) return;
+		const end = locations![r + 1]!;
+		const tagEnd = locations![r + 2]!;
+		if (tagEnd < 0) {
+			sink.setLocation!(n, span(start, end));
+			return;
+		}
+		const endTag = locations![r + 3]!;
+		const location: ElementLocation = { start, end, startTag: span(start, tagEnd) };
+		if (endTag >= 0) location.endTag = span(endTag, end);
+		sink.setLocation!(n, location);
+	};
 	const attrs = (at: number, n: number): Attribute[] => {
 		const list: Attribute[] = [];
 		for (let k = 0; k < n; k++) {
@@ -505,6 +590,7 @@ export function replay<N>(log: OpLog, sink: TreeSink<N>): N[] {
 		return list;
 	};
 	const created = (n: N, parent: number): void => {
+		if (locations && sink.setLocation) locate(n, next);
 		nodes[next++] = n;
 		if (parent >= 0) sink.insert(nodes[parent] as N, n, null);
 	};

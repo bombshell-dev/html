@@ -2,9 +2,10 @@
 // (docs/op-log.md).
 import { tokenize, arenaEnd } from './tokenizer.zena';
 import {
-  inbuf as inbufImpl, inputFits, setBudget, regBase, regLen, statusOf, R_OUT, R_ERR, S_DATA, ST_INPUT,
+  inbuf as inbufImpl, inputFits, setBudget, setLocating, regBase, regLen, statusOf, R_OUT, R_ERR, R_LOC, S_DATA,
+  ST_INPUT,
 } from './token.zena';
-import { mirrorBytes } from './oplog.zena';
+import { mirrorBytes, locateChildren } from './oplog.zena';
 import { treeConfig, treeInitialState, treeNodeCount } from './tree.zena';
 import { fastEligible, fastResult as fastResultImpl, fastReset, FAST_OK } from './fast.zena';
 import { useSink } from './hooks.zena';
@@ -25,9 +26,12 @@ export function seed(a: i32, b: i32, c: i32, d: i32): void {
   sipKey(a, b, c, d);
 }
 
+// Records source locations (locs).
+let F_LOCATIONS: i32 = 256;
+
 // Parses len bytes of UTF-8 at inbuf's address: a document when context is 0, otherwise a fragment in the context
-// element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena, and F_FULL in
-// engine/fast.zena to skip the fast path. maxNodes and maxLog are the host's budget (0: none). Returns 0, or ST_* in
+// element with that atom (-1 for a name that is not an atom). flags: F_* in engine/tree.zena, F_FULL in
+// engine/fast.zena to skip the fast path, and F_LOCATIONS. maxNodes and maxLog are the host's budget (0: none). Returns 0, or ST_* in
 // engine/token.zena when the parse could not finish.
 export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog: i32): i32 {
   // A parse that failed may have stopped while routed to the fast path.
@@ -42,15 +46,19 @@ export function parse(len: i32, context: i32, flags: i32, maxNodes: i32, maxLog:
 }
 
 function body(len: i32, context: i32, flags: i32): i32 {
+  let locations = (flags & F_LOCATIONS) != 0;
+  setLocating(locations);
   treeConfig(context, flags);
   fastReset();
-  if (fastEligible(context, flags)) {
+  // The fast path keeps no locations.
+  if (!locations && fastEligible(context, flags)) {
     routeFast(true);
     tokenize(len, S_DATA, SCRATCH, -1);
     routeFast(false);
     if (fastResultImpl() == FAST_OK) return 0;
   }
   tokenize(len, treeInitialState(), SCRATCH, -1);
+  if (locations) locateChildren();
   return 0;
 }
 
@@ -70,6 +78,11 @@ export function logLen(): i32 {
 
 export function nodeCount(): i32 {
   return treeNodeCount();
+}
+
+// The last parse's location records (engine/oplog.zena), four words per node, when it was locating.
+export function locs(): i32 {
+  return regBase(R_LOC);
 }
 
 // The end of the bytes the log's strings point into, which start at inbuf's address.

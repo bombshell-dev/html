@@ -13,10 +13,10 @@ import { hxReset, hxSlots, hxFirst, hxNext, hxRec, hxInsert } from './hindex.zen
 import { CLASS, C_WS, SCAN_NUL, SCAN_NONWS } from './chartable.zena';
 import {
   KEY, T_NAME_OFF, T_NAME_LEN, T_ATOM, T_SELF_CLOSING, T_ATTR_COUNT, T_PUBLIC_OFF, T_PUBLIC_LEN, T_SYSTEM_OFF,
-  T_SYSTEM_LEN, T_FORCE_QUIRKS,
+  T_SYSTEM_LEN, T_FORCE_QUIRKS, T_START, T_END,
 } from './layout.zena';
 import {
-  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, R_OPEN, R_AFE, R_TMPL, R_PEND, R_ARK, R_AIDX, R_OUT,
+  scan, regPush, regBase, regLen, regSetLen, inBase, fffdOff, inputLength, locating, setTokStart, R_OPEN, R_AFE, R_TMPL, R_PEND, R_ARK, R_AIDX, R_OUT,
   S_DATA, S_RCDATA, S_RAWTEXT, S_SCRIPT, S_PLAINTEXT,
 } from './token.zena';
 import {
@@ -40,8 +40,8 @@ import {
   NS_HTML, NS_SVG, NS_MATHML, OP_COMMENT, OP_PI, NK_DOCUMENT, NK_FRAGMENT, N_NAME, N_NLEN, N_AUX, N_OPEN, N_AFE,
   N_ATTR, N_NATTR, C_HTML_IP, C_TEXT_IP, HTML_CAT_MASK, SRC_TOKEN, SRC_NONE, oplogBegin, nodeTotal, node, parentOf,
   qOf, catOf, newNode, insertAt, removeNode, moveChildren, matchCI, tokenAttr, tokenAttrIs, elementCat,
-  createElement, cloneElement, addAttrsFromToken, sameAttrs, insertText,
-  createMarkup, createDoctype, quirksRecord,
+  createElement, cloneElement, addAttrsFromToken, sameAttrs, insertText, sameBytes,
+  createMarkup, createDoctype, quirksRecord, loc, arenaSource, L_START, L_END, L_END_TAG,
 } from './oplog.zena';
 
 // parse() flags (src/index.ts mirrors these).
@@ -307,9 +307,80 @@ function push(id: i32): void {
   opened(id, s);
 }
 
+// Where the token that closes elements now starts, as an input offset (for text, the character being processed);
+// for an end tag, also where it ends.
+var closeAt: i32 = 0;
+var closeEnd: i32 = 0;
+var closeByEndTag: boolean = false;
+// Whether HTML rules are processing the end tag, which then closes only HTML elements with its name.
+var closeHtml: boolean = false;
+// Where the text being processed starts when it is in the arena, where the text is now, and whether text rather than
+// a token is closing elements.
+var arenaFrom: i32 = 0;
+var textAt: i32 = 0;
+var closeText: boolean = false;
+
+let TL_TOKEN: i32 = 0;
+let TL_TEXT: i32 = 1;
+
+// Readies the location of what elements close at, for a token other than text (TL_TOKEN), or the len bytes of text at
+// off (TL_TEXT). A token starts where whatever came before it ended (T_START), which then moves past it. One function
+// for both, so the optimizer keeps it out of line (nodeLocated in engine/oplog.zena says why).
+function treeLocated(event: i32, off: i32, len: i32): void {
+  closeByEndTag = false;
+  closeHtml = false;
+  closeText = event == TL_TEXT;
+  let end = getI32(T_END);
+  if (event == TL_TOKEN) {
+    closeAt = getI32(T_START);
+    closeEnd = end;
+    setTokStart(closeAt);
+    setI32(T_START, end);
+    return;
+  }
+  arenaFrom = getI32(T_START);
+  arenaSource(arenaFrom, end);
+  var after = end;
+  if (off < inputLength()) after = off + len;
+  setI32(T_START, after);
+}
+
+// Whether the current end tag has element id's name, and under HTML rules, whether id is an HTML element.
+function endTagNames(id: i32): boolean {
+  let q = qOf(id);
+  if (closeHtml && (q >> 16) != NS_HTML) return false;
+  let a = getI32(T_ATOM);
+  let ea = q & 0xffff;
+  if (a != 0 || ea != 0) return a == lowerAtom(ea);
+  let n = node(id);
+  let len = getI32(T_NAME_LEN);
+  return getI32(n + N_NLEN) == len && sameBytes(inBase + getI32(n + N_NAME), inBase + getI32(T_NAME_OFF), len);
+}
+
+// Ends element id's location as it leaves the stack of open elements: with the end tag that has its name, else where
+// the token that closed it starts. An element that leaves while its own start tag is processed ends with that tag,
+// and one an end tag already ended keeps that end.
+function closed(id: i32): void {
+  var at = closeAt;
+  if (closeText) {
+    at = arenaFrom;
+    if (textAt < inputLength()) at = textAt;
+  }
+  let l = loc(id);
+  let start = getI32(l + L_START);
+  if (start < 0 || getI32(l + L_END_TAG) >= 0 || at <= start) return;
+  if (closeByEndTag && endTagNames(id)) {
+    setI32(l + L_END_TAG, at);
+    setI32(l + L_END, closeEnd);
+  } else {
+    setI32(l + L_END, at);
+  }
+}
+
 function pop(): void {
   let s = topSlot;
   let e = entry(s);
+  if (locating) closed(getI32(e));
   let lo = getI32(e + OE_KEY_LO);
   setI32(headAddr(getI32(e + OE_KEY)), lo);
   if (lo >= 0) setI32(entry(lo) + OE_KEY_HI, -1);
@@ -331,6 +402,7 @@ function removeOpen(id: i32): void {
     pop();
     return;
   }
+  if (locating) closed(id);
   keyCut(s);
   opened(id, -1);
   let lo = below(s);
@@ -357,6 +429,7 @@ function removeOpen(id: i32): void {
 
 // Puts el in place of the open element old, which has the same qualified atom and category word.
 function replaceOpen(old: i32, el: i32): void {
+  if (locating) closed(old);
   let s = slotOf(old);
   opened(old, -1);
   setI32(entry(s), el);
@@ -1031,7 +1104,10 @@ function foreignChars(off: i32, len: i32): void {
       insertCharsAt(s - inBase, q - s);
       if (framesetOk && scan(s, q, SCAN_NONWS) < q) framesetOk = false;
     }
-    if (q < e) insertCharsAt(fffdOff(), 3);
+    if (q < e) {
+      arenaSource(q - inBase, q + 1 - inBase);
+      insertCharsAt(fffdOff(), 3);
+    }
     s = q + 1;
   }
 }
@@ -1043,9 +1119,11 @@ function tableTextChars(off: i32, len: i32): void {
   while (s < e) {
     let q = scan(s, e, SCAN_NUL);
     if (q > s) {
-      let p = regPush(R_PEND, 8);
+      let p = regPush(R_PEND, 16);
       setI32(p, s - inBase);
       setI32(p + 4, q - s);
+      setI32(p + 8, arenaFrom);
+      setI32(p + 12, getI32(T_END));
       if (scan(s, q, SCAN_NONWS) < q) pendNonWs = true;
     }
     s = q + 1;
@@ -1053,12 +1131,13 @@ function tableTextChars(off: i32, len: i32): void {
 }
 
 function flushTableText(): void {
-  let n = regLen(R_PEND) >> 3;
+  let n = regLen(R_PEND) >> 4;
   var i = 0;
   while (i < n) {
-    let p = regBase(R_PEND) + i * 8;
+    let p = regBase(R_PEND) + i * 16;
     let off = getI32(p);
     let len = getI32(p + 4);
+    arenaSource(getI32(p + 8), getI32(p + 12));
     if (pendNonWs) {
       foster = true;
       bodyChars(off, len);
@@ -1867,6 +1946,7 @@ function anyOtherEnd(a: i32): void {
 }
 
 function end(): void {
+  if (locating) closeHtml = true;
   let m = mode;
   if (m == M_IN_BODY) {
     endBody();
@@ -2029,7 +2109,10 @@ function end(): void {
   }
   if (m == M_AFTER_BODY) {
     if (a == A_HTML) {
-      if (!fragment) mode = M_AFTER_AFTER_BODY;
+      if (!fragment) {
+        if (locating) closed(root());
+        mode = M_AFTER_AFTER_BODY;
+      }
       return;
     }
     mode = M_IN_BODY;
@@ -2130,6 +2213,8 @@ function endBody(): void {
   }
   if (g == BE_BODY || g == BE_HTML) {
     if (!inScope(A_BODY, SCOPE_DEFAULT)) return;
+    // body and html stay open after their end tags, which still end them.
+    if (locating && g == BE_BODY && second() >= 0) closed(second());
     mode = M_AFTER_BODY;
     if (g == BE_HTML) end();
     return;
@@ -2299,6 +2384,7 @@ export function treeBegin(): void {
 export function treeText(off: i32, len: i32): void {
   var o = off;
   var l = len;
+  if (locating) treeLocated(TL_TEXT, off, len);
   if (skipLF) {
     skipLF = false;
     if (getU8(inBase + o) == 10) {
@@ -2308,6 +2394,7 @@ export function treeText(off: i32, len: i32): void {
   }
   while (l > 0) {
     var n = 0;
+    textAt = o;
     if (htmlRules(-1)) {
       n = charsStep(o, l);
     } else {
@@ -2322,6 +2409,7 @@ export function treeText(off: i32, len: i32): void {
 function beforeToken(): void {
   skipLF = false;
   if (mode == M_IN_TABLE_TEXT) flushTableText();
+  if (locating) treeLocated(TL_TOKEN, 0, 0);
 }
 
 export function treeStartTag(): i32 {
@@ -2334,6 +2422,7 @@ export function treeStartTag(): i32 {
 
 export function treeEndTag(): i32 {
   beforeToken();
+  if (locating) closeByEndTag = true;
   if (htmlRules(-2)) {
     end();
   } else if (getI32(T_ATOM) == A_SCRIPT && currentQ() == (A_SCRIPT | (NS_SVG << 16))) {
@@ -2369,6 +2458,15 @@ export function treeProcessingInstruction(): void {
 export function treeEOF(): void {
   beforeToken();
   other(TK_EOF);
+  // Stopping parsing pops every open element, which ends where the input does.
+  if (locating) {
+    var s = topSlot;
+    while (s >= 0) {
+      let id = getI32(entry(s));
+      if (id >= 0) closed(id);
+      s = below(s);
+    }
+  }
 }
 
 // The adjusted current node is in foreign content, where CDATA sections are allowed.

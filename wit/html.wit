@@ -17,7 +17,7 @@ world html {
   /// fragment's context element, or -1 for a name that is not an atom. `flags`: bit 0 the scripting flag, bits 1-2
   /// the context element's namespace (0 HTML, 1 SVG, 2 MathML), bit 3 the context element is an HTML integration
   /// point, bit 4 it has a form ancestor, bits 5-6 the context document's mode (0 no quirks, 1 limited, 2 quirks),
-  /// bit 7 skip the fragment fast path.
+  /// bit 7 skip the fragment fast path, bit 8 record source locations (locs).
   ///
   /// `max-nodes` and `max-log` are an optional budget, 0 for none: the most nodes the log may create besides node 0,
   /// and the most bytes the log may hold (a record counts at its largest, before an Add attributes record drops the
@@ -39,6 +39,9 @@ world html {
   export log-len: func() -> u32;
   /// The nodes the log creates, counting node 0.
   export node-count: func() -> u32;
+  /// After a parse with flags bit 8, the address of its source locations: four i32 per node, `node-count` nodes
+  /// (docs/op-log.md).
+  export locs: func() -> u32;
   /// The end of the bytes the log's strings point into, which start at inbuf's address.
   export text-end: func() -> u32;
 

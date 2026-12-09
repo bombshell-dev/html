@@ -1,4 +1,11 @@
-import type { Attribute, ElementNamespace, QuirksMode, TreeSink } from './engine.ts';
+import type {
+	Attribute,
+	ElementLocation,
+	ElementNamespace,
+	QuirksMode,
+	SourceSpan,
+	TreeSink,
+} from './engine.ts';
 import type { NodeType, TreeSource } from './serialize.ts';
 
 export interface Document {
@@ -20,25 +27,35 @@ export interface Element {
 	children: ChildNode[];
 	/** A `template` element's contents. */
 	content?: DocumentFragment;
+	/** With `ParseOptions.locations`, unless the parser implied the element. */
+	location?: ElementLocation;
 }
 export interface Text {
 	type: 'text';
 	data: string;
+	/** With `ParseOptions.locations`. */
+	location?: SourceSpan;
 }
 export interface Comment {
 	type: 'comment';
 	data: string;
+	/** With `ParseOptions.locations`. */
+	location?: SourceSpan;
 }
 export interface DocumentType {
 	type: 'doctype';
 	name: string;
 	publicId: string;
 	systemId: string;
+	/** With `ParseOptions.locations`. */
+	location?: SourceSpan;
 }
 export interface ProcessingInstruction {
 	type: 'processing-instruction';
 	target: string;
 	data: string;
+	/** With `ParseOptions.locations`. */
+	location?: SourceSpan;
 }
 export type ParentNode = Document | DocumentFragment | Element;
 export type ChildNode = Element | Text | Comment | DocumentType | ProcessingInstruction;
@@ -110,6 +127,9 @@ export class TreeBuilder implements TreeSink<Node> {
 	}
 	setQuirksMode(mode: QuirksMode): void {
 		if (this.#root?.type === 'document') this.#root.mode = mode;
+	}
+	setLocation(node: Node, location: SourceSpan | ElementLocation): void {
+		(node as ChildNode).location = location as ElementLocation;
 	}
 }
 

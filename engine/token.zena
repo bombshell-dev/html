@@ -67,7 +67,9 @@ export let R_NIDX: i32 = 9;
 // Noah's Ark classes of the list of active formatting elements (engine/tree.zena), then their hash index.
 export let R_ARK: i32 = 10;
 export let R_AIDX: i32 = 11;
-export let R_OUT: i32 = 12;
+// Source locations, one record per node, while a parse is locating (engine/oplog.zena).
+export let R_LOC: i32 = 12;
+export let R_OUT: i32 = 13;
 
 export var inBase: i32 = 0;
 // The host's budget as the most bytes two regions may hold: the node mirror (R_NODE, one record per node) and the op
@@ -79,6 +81,24 @@ var inCap: i32 = 0;
 var inLen: i32 = 0;
 // The next R_IERR record to merge into R_ERR.
 var ieNext: i32 = 0;
+// Whether this parse records source locations: the tokenizer then keeps text pieces exact, and tree construction
+// writes R_LOC.
+export var locating: boolean = false;
+
+export function setLocating(on: boolean): void {
+  locating = on;
+}
+
+// While locating, where the current token starts, as an input offset (engine/tree.zena).
+export var tokStart: i32 = 0;
+
+export function setTokStart(at: i32): void {
+  tokStart = at;
+}
+
+export function inputLength(): i32 {
+  return inLen;
+}
 
 // The exception that ends a parse with a nonzero status. One instance, made at instantiation, so failing allocates
 // nothing.
