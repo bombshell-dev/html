@@ -1,5 +1,24 @@
 # @bomb.sh/html
 
+## 0.3.0
+
+### Minor Changes
+
+- 507d5a6: Changes the minimum Node.js version to 22.19 on Node.js 22 and 24.15 on Node.js 24 (Node.js 26 works). The engine now uses WebAssembly's `exnref` exception handling, which older releases fail to compile without `--experimental-wasm-exnref`.
+- ce8e45f: Adds a `locations` option that records where each node came from in the input
+  
+  With `locations: true`, every element, text node, comment, doctype and processing instruction parsed from the input gets a `location` with `start` and `end` offsets, in UTF-16 code units of the decoded input, so `html.slice(start, end)` gives a node's source. An element's location also has `startTag` and, when an end tag with its name closed it, `endTag`. Elements the parser inserts without a tag, such as an implied `body`, have no location. A `TreeSink` receives locations through an optional `setLocation(node, location)` method.
+  
+  ```js
+  import { parseFragment } from '@bomb.sh/html';
+  
+  const html = '<p>Hello, <b>world</b></p>';
+  const p = parseFragment(html, { context: 'div', locations: true }).children[0];
+  p.location; // { start: 0, end: 26, startTag: { start: 0, end: 3 }, endTag: { start: 22, end: 26 } }
+  ```
+  
+  Parsing without the option builds the same tree as before.
+
 ## 0.2.0
 
 ### Minor Changes
