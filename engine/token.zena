@@ -2,11 +2,12 @@
 // (input-stream errors, parse errors, the current tag's attributes, the sink's output) and the parse error list.
 // String fields are (offset, length) pairs relative to inBase: offsets below the input length point into the
 // input, larger ones into the arena that follows it.
-import { Memory } from 'zena:memory';
 import { v128Load, v128Const, i8x16Swizzle, i8x16Bitmask, i8x16ShrU, v128And, i8x16Ne } from 'zena:simd';
 import { getU8, setU8, getI32, setI32, divU, memMove } from './mem.zena';
 import { SCAN_INPUT_ERR } from './chartable.zena';
-import { REG, DATA_END } from './layout.zena';
+import { REG, IN_BASE } from '../../css/engine/layout.zena';
+import { DATA_END } from './layout.zena';
+import { regBase as cssRegBase, regLen as cssRegLen, regClear as cssRegClear, regPush as cssRegPush, regPlace, reserve, fail as cssFail, statusOf as cssStatusOf } from '../../css/engine/region.zena';
 import {
   E_CONTROL_CHARACTER_IN_INPUT_STREAM, E_NONCHARACTER_IN_INPUT_STREAM, E_SURROGATE_IN_INPUT_STREAM,
 } from './errors.zena';
@@ -100,26 +101,14 @@ export function inputLength(): i32 {
   return inLen;
 }
 
-// The exception that ends a parse with a nonzero status. One instance, made at instantiation, so failing allocates
-// nothing.
-class Fail extends Error {
-  var status: i32 = 0;
-  new() : super('') {}
-}
-let FAIL = new Fail();
-
-// Ends the parse with a nonzero status: grow when memory runs out or a budget is spent. It unwinds to the entry
-// point's catch (statusOf), so no caller needs a failure path, and the next parse resets all the state the unwound one
-// left.
+// Failure goes through css's one exception (engine/region.zena in @bomb.sh/css), so the merged engine has one failure
+// path. parse()'s statuses keep html's numbers.
 export function fail(status: i32): void {
-  FAIL.status = status;
-  throw FAIL;
+  cssFail(status);
 }
 
-// The status a parse that threw ends with. Anything but fail's exception is rethrown.
 export function statusOf(e: Error): i32 {
-  if (e is Fail) return (e as Fail).status;
-  throw e;
+  return cssStatusOf(e);
 }
 
 // parse()'s statuses (wit/html.wit).
@@ -128,32 +117,20 @@ export let ST_NODES: i32 = 2;
 export let ST_LOG: i32 = 3;
 export let ST_INPUT: i32 = 4;
 
-// Every address stays below 2 GiB, so sizes and addresses never wrap as i32 and signed compares hold. Each size is
-// checked against the room left below MEM_LIMIT before it is added to anything.
 let MEM_LIMIT: i32 = 0x7fff0000;
 
-// Grows memory to hold end bytes. False when end is past MEM_LIMIT or memory.grow fails.
-function reserve(end: i32): boolean {
-  if (end < 0 || end > MEM_LIMIT) return false;
-  let have = Memory.default.size() << 16;
-  if (have >= end) return true;
-  return Memory.default.grow(((end - have) + 65535) >> 16) >= 0;
-}
-
-function ensureMemory(end: i32): void {
-  if (!reserve(end)) fail(ST_MEMORY);
-}
-
+// html's regions are the first entries of css's region table (css's engine/layout.zena), so css's allocator moves
+// them and css's regions alike, and css's writes during a parse never move html's records.
 export function regBase(r: i32): i32 {
-  return getI32(REG + r * 16);
+  return cssRegBase(r);
 }
 
 export function regLen(r: i32): i32 {
-  return getI32(REG + r * 16 + 8);
+  return cssRegLen(r);
 }
 
 export function regClear(r: i32): void {
-  setI32(REG + r * 16 + 8, 0);
+  cssRegClear(r);
 }
 
 export function regSetLen(r: i32, n: i32): void {
@@ -163,49 +140,19 @@ export function regSetLen(r: i32, n: i32): void {
 // Reserves n bytes at the end of region r and returns their address. Growing a region moves the regions above it,
 // so an address is only good until the next regPush to a lower region.
 export function regPush(r: i32, n: i32): i32 {
-  let a = REG + r * 16;
-  let len = getI32(a + 8);
-  let end = len + n;
-  // end < len: n is negative or the sum wrapped.
-  if (end > getI32(a + 4) || end < len) grow(r, n);
-  setI32(a + 8, end);
-  return getI32(a) + len;
+  let len = getI32(REG + r * 16 + 8);
+  if (len + n > getI32(REG + r * 16 + 4) || len + n < len) {
+    let max = budget(r);
+    if (n > max - len) {
+      if (r == R_OUT) fail(ST_LOG);
+      fail(ST_NODES);
+    }
+  }
+  return cssRegPush(r, n);
 }
 
-function grow(r: i32, n: i32): void {
-  let a = REG + r * 16;
-  let len = getI32(a + 8);
-  if (n < 0 || n > MEM_LIMIT - len) fail(ST_MEMORY);
-  let max = budget(r);
-  if (n > max - len) {
-    if (r == R_OUT) fail(ST_LOG);
-    fail(ST_NODES);
-  }
-  let need = (len + n + 15) & -16;
-  let cap = getI32(a + 4);
-  let last = REG + R_OUT * 16;
-  let liveEnd = getI32(last) + getI32(last + 4);
-  let room = MEM_LIMIT - 32 - liveEnd;
-  // Double, or take only what is needed when doubling would not fit.
-  var ncap = need;
-  if (cap > need - cap && cap <= room) ncap = cap * 2;
-  if (ncap > max) ncap = clamp(r, max);
-  let delta = ncap - cap;
-  if (delta > room) fail(ST_MEMORY);
-  ensureMemory(liveEnd + delta + 32);
-  let from = getI32(a) + cap;
-  if (r < R_OUT) memMove(from + delta, from, getI32(last) + getI32(last + 8) - from);
-  setI32(a + 4, ncap);
-  var k = r + 1;
-  while (k <= R_OUT) {
-    setI32(REG + k * 16, getI32(REG + k * 16) + delta);
-    k = k + 1;
-  }
-}
-
-// Sets the budget: the node mirror may hold `nodes` bytes and the log `log` bytes (0: no limit). layout trims both
-// regions' capacities to their budgets, so a push past one reaches grow, which ends the parse with ST_NODES or ST_LOG.
-// Nothing on the hot path checks.
+// Sets the budget: the node mirror may hold `nodes` bytes and the log `log` bytes (0: no limit). A push past one
+// ends the parse with ST_NODES or ST_LOG.
 export function setBudget(nodes: i32, log: i32): void {
   nodeBytes = MEM_LIMIT;
   logBytes = MEM_LIMIT;
@@ -219,33 +166,21 @@ function budget(r: i32): i32 {
   return MEM_LIMIT;
 }
 
-// A capacity of at most max that still detects the first byte past it. The log is the last region, so its capacity
-// need not keep the regions above it 16-aligned and is exact; a node record (60 bytes) cannot fit in the rounding.
-function clamp(r: i32, max: i32): i32 {
-  if (r == R_OUT) return max;
-  return (max + 15) & -16;
+// Grows memory to hold html's static tables, which sit above css's (css's engine/layout.zena). The start function
+// calls it before any table loads.
+export function reserveStatics(): void {
+  reserve(DATA_END + 64);
 }
 
-// The address the host writes cap bytes of input to. The input keeps 16 bytes of slack for SIMD reads past its end.
+// The address the host writes cap bytes of input to: css's input buffer, which html shares. It keeps room after the
+// input for the arena (3 bytes per input byte) and 16 bytes of slack for SIMD reads, and places the regions above.
 export function inbuf(cap: i32): i32 {
-  if (inBase == 0) {
-    inBase = DATA_END;
-    setI32(REG + R_IERR * 16 + 4, 256);
-    setI32(REG + R_ERR * 16 + 4, 1024);
-    setI32(REG + R_ATTR * 16 + 4, 1024);
-    setI32(REG + R_NODE * 16 + 4, 16384);
-    setI32(REG + R_OPEN * 16 + 4, 1024);
-    setI32(REG + R_AFE * 16 + 4, 256);
-    setI32(REG + R_TMPL * 16 + 4, 64);
-    setI32(REG + R_PEND * 16 + 4, 256);
-    setI32(REG + R_OUT * 16 + 4, 65536);
-  }
-  // Outside a parse, so a failure returns 0 instead of ending one. The arena's start, up to 36 bytes past the input,
-  // is reserved here too: layout writes it before it lays out the rest.
-  if (cap < 0 || cap > MEM_LIMIT - 64 - inBase) return 0;
+  inBase = IN_BASE;
+  if (cap < 0 || cap > MEM_LIMIT - 128 - inBase) return 0;
   var want = inCap;
   if (cap > inCap) want = (cap + 15) & -16;
-  if (!reserve(inBase + want + 64)) return 0;
+  let end = (inBase + want * 4 + 128 + 15) & -16;
+  if (!reserve(end) || !regPlace(end)) return 0;
   inCap = want;
   return inBase;
 }
@@ -256,15 +191,13 @@ export function inputFits(len: i32): boolean {
 }
 
 // Lays out the arena for len bytes of input right after the input, not after the input buffer's capacity, so the
-// text a host copies has no stale slack. Then lays out the regions and empties them. Returns the arena's address.
-// No transform grows a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The arena starts with
-// U+FFFD for sinks to point at (fffdOff).
+// text a host copies has no stale slack. Then empties html's regions. Returns the arena's address. No transform grows
+// a byte of input past 3 (NUL becomes U+FFFD), so the arena never grows. The arena starts with U+FFFD for sinks to
+// point at (fffdOff).
 export function layout(len: i32): i32 {
   inLen = len;
-  // len <= inCap, which inbuf kept MEM_LIMIT - 64 bytes past inBase at most, so this cannot wrap.
   let arena = (inBase + len + 16 + 15) & -16;
   if (len > divU(MEM_LIMIT - 128 - arena, 3)) fail(ST_MEMORY);
-  // Stale bytes between the input and the arena could be invalid UTF-8, and a host decodes the whole text at once.
   var z = inBase + len;
   while (z < arena + 4) {
     setU8(z, 0);
@@ -273,21 +206,13 @@ export function layout(len: i32): i32 {
   setU8(arena, 0xef);
   setU8(arena + 1, 0xbf);
   setU8(arena + 2, 0xbd);
-  var at = (arena + 4 + len * 3 + 64 + 15) & -16;
+  let at = (arena + 4 + len * 3 + 64 + 15) & -16;
+  if (!regPlace(at)) fail(ST_MEMORY);
   var r = 0;
   while (r <= R_OUT) {
-    setI32(REG + r * 16, at);
-    setI32(REG + r * 16 + 8, 0);
-    var cap = getI32(REG + r * 16 + 4);
-    if (cap > budget(r)) {
-      cap = clamp(r, budget(r));
-      setI32(REG + r * 16 + 4, cap);
-    }
-    if (cap > MEM_LIMIT - 32 - at) fail(ST_MEMORY);
-    at = at + cap;
+    regClear(r);
     r = r + 1;
   }
-  ensureMemory(at + 32);
   ieNext = 0;
   return arena + 4;
 }

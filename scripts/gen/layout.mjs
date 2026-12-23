@@ -2,7 +2,7 @@
 // wasm-opt the low 1 KiB is unused (--low-memory-unused), so every address stays foldable into a load's offset.
 // Each generator writes its table into its Zena module as a string literal, which the module copies here at
 // instantiation (zenaTable).
-export const CLASS_BASE = 1024; // chartable.mjs: 256-byte byte-class table
+export const CLASS_BASE = 131072; // chartable.mjs: 256-byte byte-class table
 export const SCAN_BASE = CLASS_BASE + 256; // chartable.mjs: 32-byte nibble tables for scan (engine/token.zena)
 export const SCAN_END = SCAN_BASE + 640;
 export const SCRATCH_BASE = SCAN_END; // 64 bytes the host writes small inputs into (the test's last start tag)

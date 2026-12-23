@@ -15,6 +15,7 @@ import { initEntities, loadEntities } from './entities.zena';
 import { loadChartable } from './chartable.zena';
 import { loadTreedata } from './treedata.zena';
 import { SCRATCH } from './layout.zena';
+import { reserveStatics } from './token.zena';
 import { sipKey } from './sip.zena';
 
 export function inbuf(cap: i32): i32 {
@@ -120,6 +121,7 @@ export function atomLen(id: i32): i32 {
 // instantiation: Zena runs a global's initializer in the module's start function.
 function init(): boolean {
   useSink(new TreeSink());
+  reserveStatics();
   loadChartable();
   loadAtoms();
   loadEntities();

@@ -29,7 +29,8 @@ mkdir -p "$OUT"
 engine() {
   name=$1
   entry=$2
-  "$ZENA" $G -O s build "$entry" -o "$OUT/$name.zena.wasm" --target core
+  # From the spike root, so imports of the sibling css worktree resolve inside Zena's workspace.
+  (cd .. && "$ZENA" $G -O s build "html/$entry" -o "html/$OUT/$name.zena.wasm" --target core)
   "$BIN/wasm-opt" $G "$OUT/$name.zena.wasm" $FEATURES --remove-exports "--pass-arg=remove-exports@\$string*,__zena_exception" -o "$OUT/$name.exports.wasm"
   # -Oz rather than typestrip's -O2: smaller at the same throughput for the tokenizer (docs/decisions.md).
   # No memory-packing: splitting the tables at their zero runs saves raw bytes, but each extra segment's header
